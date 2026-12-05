@@ -53,7 +53,7 @@ stop-authority scan examples/outreach-agent.mcp.json
 
 ## Related work
 
-The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A separate stop-test-harness repo is coming.
+The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A starter Stop Test harness is in [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness). A public ledger of scored incidents is in [agent-incident-ledger](https://github.com/mylessaulibio/agent-incident-ledger).
 
 A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=repo&utm_campaign=stop-authority).
 
