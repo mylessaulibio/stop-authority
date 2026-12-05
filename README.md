@@ -9,7 +9,7 @@ This package checks the places an agent's actions actually go, such as a Sent fo
 ## Install
 
 ```bash
-pip install stop-authority
+pip install git+https://github.com/mylessaulibio/stop-authority.git
 ```
 
 ## Post-stop audit
