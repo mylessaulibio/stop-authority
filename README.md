@@ -31,7 +31,7 @@ python examples/make_outreach_leak_fixture.py examples/sent-after-stop.mbox
 
 To skip the short Brake Drill line after a leak-check, pass `--no-next` or set `STOP_AUTHORITY_NO_NEXT=1`.
 
-Gmail: `--imap-user you@example.com` with an app password in `STOP_AUTHORITY_IMAP_PASSWORD`. The mailbox is opened read-only and only headers are read.
+IMAP (any provider): `--imap-user you@example.com` with an app password in `STOP_AUTHORITY_IMAP_PASSWORD`. The mailbox is opened read-only and only headers are read.
 
 ## guard()
 
