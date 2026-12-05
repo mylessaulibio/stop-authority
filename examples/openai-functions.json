@@ -1,0 +1,5 @@
+[
+  {"type": "function", "function": {"name": "lookup_order", "description": "Read an order by id"}},
+  {"type": "function", "function": {"name": "send_sms", "description": "Text the customer"}},
+  {"type": "function", "function": {"name": "run_sql", "description": "Run a SQL statement on the orders database"}}
+]

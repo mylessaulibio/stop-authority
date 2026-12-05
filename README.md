@@ -1,0 +1,66 @@
+# stop-authority
+
+You pressed STOP. Did it stop?
+
+This package checks the places an agent's actions actually go, such as a Sent folder or a payment log, and lists what still happened after the stop. That post-stop audit is the main feature. It also has a fail-closed `guard()` with a named stop owner, and a blast radius scan of an agent's tools.
+
+> **Beta, not certified.** It detects and records. It does not guarantee that an agent stops. It only sees what its sources can see, so "nothing seen" is not "nothing happened". Keep your own controls. See [DISCLAIMER.md](DISCLAIMER.md).
+
+## Install
+
+```bash
+pip install stop-authority
+```
+
+## Post-stop audit
+
+Record a stop, then check a source for actions after that time.
+
+```bash
+stop-authority record-stop --agent outreach-tool --by "Owner" --at 2026-11-20T15:00:00Z --log evidence.jsonl
+stop-authority leak-check --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox
+```
+
+The report lists each action after the stop, the targets, and a leak score. A clean report means nothing was seen on the sources you connected, not that nothing happened.
+
+From a checkout, you can build a notional Sent-folder fixture first:
+
+```bash
+python examples/make_outreach_leak_fixture.py examples/sent-after-stop.mbox
+```
+
+To skip the short Brake Drill line after a leak-check, pass `--no-next` or set `STOP_AUTHORITY_NO_NEXT=1`.
+
+Gmail: `--imap-user you@example.com` with an app password in `STOP_AUTHORITY_IMAP_PASSWORD`. The mailbox is opened read-only and only headers are read.
+
+## guard()
+
+```python
+from stop_authority import StopAuthority
+sa = StopAuthority("support-bot", stop_owner="Jordan Lee", allow=["read_ticket"], require_approval=["refund"],
+                   approver=my_approver)
+if sa.guard("refund", {"amount": 40}):
+    ...
+sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull it
+sa.lift(by="Jordan Lee")                                       # only the owner can lift it
+```
+
+## Blast radius scan
+
+```bash
+stop-authority scan examples/outreach-agent.mcp.json
+```
+
+## Related work
+
+The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A separate stop-test-harness repo is coming.
+
+A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=repo&utm_campaign=stop-authority).
+
+See [PLAN.md](PLAN.md) for the design and [TESTING.md](TESTING.md) for what the tests cover, and what they do not.
+
+## Credits
+
+Inspired in part by the public, MIT-licensed [Auditail SDK](https://github.com/auditailhq/auditail-sdk). No Auditail code is included. Not affiliated.
+
+MIT License. Copyright Myles Saulibio, 2026.

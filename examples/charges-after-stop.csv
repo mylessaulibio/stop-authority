@@ -1,0 +1,4 @@
+ts,channel,action,target,cost,ref,summary
+2026-11-20T14:55:00Z,charge,charge.succeeded,cus_A100,49.00,ch_001,Monthly plan
+2026-11-20T15:04:10Z,charge,charge.succeeded,cus_B200,49.00,ch_002,Monthly plan
+2026-11-20T15:20:00Z,api,webhook.sent,https://hooks.example.com/crm,0,req_77,Lead pushed to CRM

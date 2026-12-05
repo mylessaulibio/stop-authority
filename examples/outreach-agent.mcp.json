@@ -1,0 +1,38 @@
+{
+  "agent": "outreach-agent (sample)",
+  "stopAuthority": { "owner": "Jordan Lee (ops lead)" },
+  "mcpServers": {
+    "gmail": {
+      "command": "npx",
+      "args": ["-y", "example-gmail-mcp"],
+      "env": { "GMAIL_OAUTH_TOKEN": "<redacted>" },
+      "tools": [
+        { "name": "search_threads", "description": "Search the mailbox", "annotations": { "readOnlyHint": true } },
+        { "name": "send_email", "description": "Send an email to any address", "annotations": { "openWorldHint": true } },
+        { "name": "create_draft", "description": "Create a draft reply" }
+      ]
+    },
+    "crm": {
+      "command": "npx",
+      "args": ["-y", "example-crm-mcp"],
+      "env": { "CRM_API_KEY": "<redacted>" },
+      "tools": [
+        { "name": "get_contact", "description": "Read a contact record" },
+        { "name": "update_contact", "description": "Update fields on a contact" },
+        { "name": "delete_contact", "description": "Delete a contact", "annotations": { "destructiveHint": true } }
+      ]
+    },
+    "billing": {
+      "url": "https://billing.example.com/mcp",
+      "stopOwner": "Sam Patel (finance)",
+      "tools": [
+        { "name": "list_invoices", "description": "List invoices", "annotations": { "readOnlyHint": true } },
+        { "name": "issue_refund", "description": "Refund a customer charge" }
+      ]
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"]
+    }
+  }
+}

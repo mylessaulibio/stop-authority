@@ -1,0 +1,11 @@
+include DISCLAIMER.md
+include LICENSE
+include README.md
+include PLAN.md
+include TESTING.md
+include pyproject.toml
+recursive-include examples *
+recursive-include tests *
+global-exclude *.py[cod]
+global-exclude .DS_Store
+prune **/__pycache__
