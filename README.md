@@ -2,6 +2,21 @@
 
 You pressed STOP. Did it stop?
 
+## Try it in 60 seconds
+
+```bash
+pip install git+https://github.com/mylessaulibio/stop-authority.git
+git clone --depth 1 https://github.com/mylessaulibio/stop-authority.git
+cd stop-authority
+stop-authority leak-check --agent outreach-tool --by "Owner" --stop-at 2026-11-20T15:00:00Z --mbox examples/sent-after-stop.mbox -o leak-report.md
+```
+
+You need the clone for the example Sent folder, since the package doesn't ship it. Once the package is on PyPI, you can replace the first line with `pip install stop-authority`.
+
+If mail went out after the stop, the command writes the report and exits with status 2. That is the finding, not a crash. A clean report means nothing was seen on the sources you connected, not that nothing happened.
+
+Haven't pulled a stop yet? Start with the free, private Brake Drill self-check: https://killswitch.aihabits.ai. For a timed sandbox Stop Test on notional agents, see [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness).
+
 This package checks the places an agent's actions actually go, such as a Sent folder or a payment log, and lists what still happened after the stop. That post-stop audit is the main feature. It also has a fail-closed `guard()` with a named stop owner, and a blast radius scan of an agent's tools.
 
 > **Beta, not certified.** It detects and records. It does not guarantee that an agent stops. It only sees what its sources can see, so "nothing seen" is not "nothing happened". Keep your own controls. See [DISCLAIMER.md](DISCLAIMER.md).
