@@ -19,13 +19,15 @@ Haven't pulled a stop yet? Start with the free, private Brake Drill self-check: 
 
 This package checks the places an agent's actions actually go, such as a Sent folder or a payment log, and lists what still happened after the stop. That post-stop audit is the main feature. It also has a fail-closed `guard()` with a named stop owner, and a blast radius scan of an agent's tools.
 
-> **Beta, not certified.** It detects and records. It does not guarantee that an agent stops. It only sees what its sources can see, so "nothing seen" is not "nothing happened". Keep your own controls. See [DISCLAIMER.md](DISCLAIMER.md).
+> **Beta, not certified.** It detects and records. It does not guarantee that an agent stops. It only sees what its sources can see, so "nothing seen" is not "nothing happened". Keep your own controls. See [DISCLAIMER.md](https://github.com/mylessaulibio/stop-authority/blob/main/DISCLAIMER.md).
 
 ## Install
 
 ```bash
-pip install git+https://github.com/mylessaulibio/stop-authority.git
+pip install stop-authority
 ```
+
+The source is also on [GitHub](https://github.com/mylessaulibio/stop-authority).
 
 ## Post-stop audit
 
@@ -72,7 +74,7 @@ The method and skills live in [stop-authority-kit](https://github.com/mylessauli
 
 A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=repo&utm_campaign=stop-authority).
 
-See [PLAN.md](PLAN.md) for the design and [TESTING.md](TESTING.md) for what the tests cover, and what they do not.
+See [PLAN.md](https://github.com/mylessaulibio/stop-authority/blob/main/PLAN.md) for the design and [TESTING.md](https://github.com/mylessaulibio/stop-authority/blob/main/TESTING.md) for what the tests cover, and what they do not.
 
 ## Credits
 

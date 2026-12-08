@@ -6,11 +6,32 @@ build-backend = "setuptools.build_meta"
 name = "stop-authority"
 version = "0.1.0"
 description = "Who can stop your AI agent, and did it actually stop? Post-stop audit, fail-closed guard, blast radius scan."
-readme = "README.md"
+readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Myles Saulibio" }]
+keywords = [
+    "ai-agent",
+    "stop",
+    "kill-switch",
+    "post-stop-audit",
+    "guard",
+    "blast-radius",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+]
 dependencies = []
 
 [project.optional-dependencies]
@@ -20,8 +41,9 @@ test = ["pytest>=8"]
 stop-authority = "stop_authority.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/mylessaulibio/stop-authority"
-Source = "https://github.com/mylessaulibio/stop-authority"
+Homepage = "https://aihabits.ai"
+Repository = "https://github.com/mylessaulibio/stop-authority"
+Issues = "https://github.com/mylessaulibio/stop-authority/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
