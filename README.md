@@ -5,13 +5,13 @@ You pressed STOP. Did it stop?
 ## Try it in 60 seconds
 
 ```bash
-pip install git+https://github.com/mylessaulibio/stop-authority.git
+pip install stop-authority
 git clone --depth 1 https://github.com/mylessaulibio/stop-authority.git
 cd stop-authority
 stop-authority leak-check --agent outreach-tool --by "Owner" --stop-at 2026-11-20T15:00:00Z --mbox examples/sent-after-stop.mbox -o leak-report.md
 ```
 
-You need the clone for the example Sent folder, since the package doesn't ship it. Once the package is on PyPI, you can replace the first line with `pip install stop-authority`.
+You need the clone for the example Sent folder, since the package doesn't ship it.
 
 If mail went out after the stop, the command writes the report and exits with status 2. That is the finding, not a crash. A clean report means nothing was seen on the sources you connected, not that nothing happened.
 
