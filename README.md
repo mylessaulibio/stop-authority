@@ -68,6 +68,10 @@ sa.lift(by="Jordan Lee")                                       # only the owner 
 stop-authority scan examples/outreach-agent.mcp.json
 ```
 
+## Using it? Tell me.
+
+If stop-authority is part of your setup, or you tried it and it didn't fit, I'd like to hear how. Send a note through [aihabits.ai/contact](https://aihabits.ai/contact.html) or open an issue. To thank you for your time, I'll give you a free 15-minute call on how your agents stop, and if you'd like, a spotlight on your use case across LinkedIn, X and Substack.
+
 ## Related work
 
 The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A starter Stop Test harness is in [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness). A public ledger of scored incidents is in [agent-incident-ledger](https://github.com/mylessaulibio/agent-incident-ledger).
