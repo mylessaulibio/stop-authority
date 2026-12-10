@@ -18,6 +18,20 @@ def test_chain_detects_tampering(tmp_path):
     assert not verify(log.path)[0]
 
 
+def test_verify_missing_log(tmp_path):
+    path = tmp_path / "missing.jsonl"
+    assert verify(path) == (False, None, f"no log at {path}")
+
+
+def test_verify_reports_invalid_json_line(tmp_path):
+    log = EvidenceLog(tmp_path / "events.jsonl")
+    log.append({"event": "started"})
+    with log.path.open("a", encoding="utf-8") as stream:
+        stream.write("not json\n")
+
+    assert verify(log.path) == (False, 2, "line 2: not valid JSON")
+
+
 def test_classify():
     assert classify("search_threads", annotations={"readOnlyHint": True}) == ["read"]
     assert "spend" in classify("issue_refund")
