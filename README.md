@@ -73,6 +73,25 @@ sa.lift(by="Jordan Lee")                                       # only the owner 
 stop-authority scan examples/outreach-agent.mcp.json
 ```
 
+## More commands
+
+- **`watch`**: alert on anything that fires after the stop (supports `--interval` and `--iterations`):
+  ```bash
+  stop-authority watch --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --interval 60 --iterations 5
+  ```
+- **`verify-log`**: check the hash chain of an evidence log:
+  ```bash
+  stop-authority verify-log evidence.jsonl
+  ```
+- **`--events`**: pass a JSON, JSONL, or CSV event log as an evidence source to `leak-check` or `watch`:
+  ```bash
+  stop-authority leak-check --agent outreach-tool --log evidence.jsonl --events events.jsonl
+  ```
+- **`--grace` and `--skew`**: `--grace` sets seconds after the stop to ignore; `--skew` sets seconds before the stop flagged as too close to call:
+  ```bash
+  stop-authority leak-check --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --grace 5 --skew 120
+  ```
+
 ## Using it? Tell me.
 
 If stop-authority is part of your setup, or you tried it and it didn't fit, I'd like to hear how. Send a note through [aihabits.ai/contact](https://aihabits.ai/contact.html) or open an issue. To thank you for your time, I'll give you a free 15-minute call on how your agents stop, and if you'd like, a spotlight on your use case across LinkedIn, X and Substack.
