@@ -91,3 +91,14 @@ def test_brake_drill_line_is_not_written_into_report_file(tmp_path, capsys, monk
     assert HINT not in text
     out = capsys.readouterr()
     assert HINT in out.err
+
+
+def test_python_dash_m_runs_the_cli():
+    import os, subprocess, sys
+    from pathlib import Path
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    env = dict(os.environ, PYTHONPATH=src + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    r = subprocess.run([sys.executable, "-m", "stop_authority", "--help"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0
+    assert "verify-log" in r.stdout

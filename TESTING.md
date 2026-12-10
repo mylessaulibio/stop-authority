@@ -2,7 +2,7 @@
 
 Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branch` for coverage)
 
-**Last run, Dec 5, 2026, 2:46 PM ET:** 43 passed, 0 failed. No network calls in any test. No live Gmail test was run. Five new tests cover the optional Brake Drill line after a leak-check (`--no-next` and `STOP_AUTHORITY_NO_NEXT`). Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
+**Last run, Dec 10, 2026, 10:51 AM ET:** 44 passed, 0 failed. No network calls in any test. No live Gmail test was run. One new test checks that `python -m stop_authority --help` runs and lists the commands. Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
 
 | Module | Line + branch coverage |
 |---|---|
