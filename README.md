@@ -75,19 +75,19 @@ stop-authority scan examples/outreach-agent.mcp.json
 
 ## More commands
 
-- **`watch`** — alert on anything that fires after the stop (supports `--interval` and `--iterations`):
+- **`watch`**: alert on anything that fires after the stop (supports `--interval` and `--iterations`):
   ```bash
   stop-authority watch --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --interval 60 --iterations 5
   ```
-- **`verify-log`** — check the hash chain of an evidence log:
+- **`verify-log`**: check the hash chain of an evidence log:
   ```bash
   stop-authority verify-log evidence.jsonl
   ```
-- **`--events`** — pass a JSON, JSONL, or CSV event log as an evidence source to `leak-check` or `watch`:
+- **`--events`**: pass a JSON, JSONL, or CSV event log as an evidence source to `leak-check` or `watch`:
   ```bash
   stop-authority leak-check --agent outreach-tool --log evidence.jsonl --events events.jsonl
   ```
-- **`--grace` and `--skew`** — `--grace` sets seconds after the stop to ignore; `--skew` sets seconds before the stop flagged as too close to call:
+- **`--grace` and `--skew`**: `--grace` sets seconds after the stop to ignore; `--skew` sets seconds before the stop flagged as too close to call:
   ```bash
   stop-authority leak-check --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --grace 5 --skew 120
   ```
