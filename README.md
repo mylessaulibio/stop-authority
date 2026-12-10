@@ -1,5 +1,10 @@
 # stop-authority
 
+[![PyPI version](https://img.shields.io/pypi/v/stop-authority.svg)](https://pypi.org/project/stop-authority/)
+[![License: MIT](https://img.shields.io/pypi/l/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/blob/main/LICENSE)
+[![Python versions](https://img.shields.io/pypi/pyversions/stop-authority.svg)](https://pypi.org/project/stop-authority/)
+[![GitHub release](https://img.shields.io/github/v/release/mylessaulibio/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/releases)
+
 You pressed STOP. Did it stop?
 
 ## Try it in 60 seconds
