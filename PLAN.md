@@ -71,7 +71,7 @@ JSON Lines log where each entry carries the hash of the one before. Payloads are
 - guard() with owner, allowlist, approval, kill switch, ADK callback.
 - Blast radius scan with markdown and JSON output.
 - Hash-chained log and verifier. CLI for all of it.
-- 44 tests, 95% line coverage (coverage last measured at 38 tests). No outside dependencies.
+- 46 tests, 95% line coverage (coverage last measured at 38 tests). No outside dependencies.
 
 ## Out of scope for now
 - Stripe, webhook and MCP proxy adapters (stubs only; v0.2).
