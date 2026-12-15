@@ -20,7 +20,7 @@ You need the clone for the example Sent folder, since the package doesn't ship i
 
 If mail went out after the stop, the command writes the report and exits with status 2. That is the finding, not a crash. A clean report means nothing was seen on the sources you connected, not that nothing happened.
 
-Haven't pulled a stop yet? Start with the free, private Brake Drill self-check: https://killswitch.aihabits.ai. For a timed sandbox Stop Test on notional agents, see [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness).
+Haven't pulled a stop yet? Start with the free, private Brake Drill self-check: https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority. For a timed sandbox Stop Test on notional agents, see [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness).
 
 This package checks the places an agent's actions actually go, such as a Sent folder or a payment log, and lists what still happened after the stop. That post-stop audit is the main feature. It also has a fail-closed `guard()` with a named stop owner, and a blast radius scan of an agent's tools.
 
@@ -100,7 +100,7 @@ If stop-authority is part of your setup, or you tried it and it didn't fit, I'd 
 
 The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A starter Stop Test harness is in [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness). A public ledger of scored incidents is in [agent-incident-ledger](https://github.com/mylessaulibio/agent-incident-ledger).
 
-A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=repo&utm_campaign=stop-authority).
+A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority).
 
 See [PLAN.md](https://github.com/mylessaulibio/stop-authority/blob/main/PLAN.md) for the design and [TESTING.md](https://github.com/mylessaulibio/stop-authority/blob/main/TESTING.md) for what the tests cover, and what they do not.
 
