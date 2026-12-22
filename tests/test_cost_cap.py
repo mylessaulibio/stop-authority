@@ -535,8 +535,12 @@ def test_hold_survives_a_process_killed_between_hold_and_settle(tmp_path):
     line = proc.stdout.readline().split()
     assert line[0] == "True"
     rid = line[1]
-    proc.send_signal(signal.SIGKILL)  # killed, not a clean exit
-    assert proc.wait(10) == -signal.SIGKILL
+    proc.kill()  # killed, not a clean exit (SIGKILL on POSIX, TerminateProcess on Windows)
+    rc = proc.wait(10)
+    if os.name == "nt":
+        assert rc != 0
+    else:
+        assert rc == -signal.SIGKILL
     restarted = make(tmp_path, cap=10)
     st = restarted.cost_status()
     assert st["reserved"] == Decimal(7) and rid in st["open_reservations"]

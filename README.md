@@ -34,6 +34,8 @@ pip install stop-authority
 
 The source is also on [GitHub](https://github.com/mylessaulibio/stop-authority).
 
+There are no dependencies, except on Windows: from 0.2.1, `pip install stop-authority` also installs the `tzdata` package there, so leak-check reports can show times in the default America/New_York time zone. Nothing extra needs to be installed by hand.
+
 ## Post-stop audit
 
 Record a stop, then check a source for actions after that time.
@@ -139,7 +141,7 @@ Limits:
 - `guarded()` settles when the function returns. It cannot tell that work is still going in a thread, a `Future` from a pool, or a lazy result such as `map`, so the hold can be settled too early and real spend can pass the cap. For work that continues after the function returns, use `guard()` and call `settle()` when the work finishes.
 - The `TypeError` for a returned awaitable does not mean nothing ran. An `asyncio.Task` that has already been scheduled can keep running. Check before you retry. The hold stays at the worst case.
 - With no `cost_cap`, several processes writing without the lock (the read-only folder case above) can still break the log chain.
-- Tested for 0.2.0 on Linux with Python 3.10 to 3.13, on macOS with Python 3.13, and on Windows with Python 3.10 and 3.13. On Windows, leak-check reports need the `tzdata` package, and the read-only folder cases were not tested.
+- Tested for 0.2.1 on Linux with Python 3.10 to 3.13, on macOS with Python 3.13, and on Windows with Python 3.10 and 3.13. On Windows, the read-only folder cases were not tested.
 
 ## Blast radius scan
 

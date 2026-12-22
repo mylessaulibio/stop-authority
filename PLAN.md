@@ -72,7 +72,7 @@ JSON Lines log where each entry carries the hash of the one before. Each append 
 - guard() with owner, allowlist, approval, kill switch, ADK callback.
 - Blast radius scan with markdown and JSON output.
 - Hash-chained log and verifier. CLI for all of it.
-- 154 tests, 95% line coverage (coverage last measured at 38 tests). No outside dependencies.
+- 154 tests, 95% line coverage (coverage last measured at 38 tests). No dependencies, except `tzdata` on Windows only (from 0.2.1).
 
 ## Out of scope for now
 - Stripe, webhook and MCP proxy adapters (stubs only; v0.2).

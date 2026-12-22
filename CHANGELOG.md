@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (22 December 2026)
+
+Windows fix. No change to decisions or to the log format.
+
+- Windows: `tzdata` is now installed with stop-authority on Windows only (`tzdata; sys_platform == 'win32'`). Windows has no system time zone database, so in 0.2.0 a leak-check report on Windows failed with a missing time zone error unless `tzdata` was installed by hand. On Linux and macOS nothing new is installed.
+- Tests: `test_hold_survives_a_process_killed_between_hold_and_settle` now kills the process with `proc.kill()`, which works on Windows too. On POSIX it still checks that the process ended from `SIGKILL`. The checks on the surviving hold are unchanged.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
+
 ## 0.2.0 (22 December 2026)
 
 Adds the optional pre-call cost cap and fixes two bugs in the evidence log and the stop check. Needs Python 3.10 or later.
