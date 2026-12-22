@@ -71,10 +71,10 @@ sa.lift(by="Jordan Lee")                                       # only the owner 
 
 Optional. Set `cost_cap` and the guard prices the worst case of a step before the step runs. If spent + reserved + worst case would go over the cap, the step is refused before it acts. A check that runs after the call can only report money that is already gone.
 
-This is on GitHub `main`. It is not in the PyPI 0.1.0 release, so `pip install stop-authority` does not include it yet. To get it, install from GitHub:
+The cost cap needs stop-authority 0.2.0 or later. To upgrade:
 
 ```bash
-pip install git+https://github.com/mylessaulibio/stop-authority.git
+pip install -U stop-authority
 ```
 
 ```python
@@ -139,7 +139,7 @@ Limits:
 - `guarded()` settles when the function returns. It cannot tell that work is still going in a thread, a `Future` from a pool, or a lazy result such as `map`, so the hold can be settled too early and real spend can pass the cap. For work that continues after the function returns, use `guard()` and call `settle()` when the work finishes.
 - The `TypeError` for a returned awaitable does not mean nothing ran. An `asyncio.Task` that has already been scheduled can keep running. Check before you retry. The hold stays at the worst case.
 - With no `cost_cap`, several processes writing without the lock (the read-only folder case above) can still break the log chain.
-- Tested on Linux with Python 3.13. The Windows lock path is written but has not been run on Windows.
+- Tested for 0.2.0 on Linux with Python 3.10 to 3.13, on macOS with Python 3.13, and on Windows with Python 3.10 and 3.13. On Windows, leak-check reports need the `tzdata` package, and the read-only folder cases were not tested.
 
 ## Blast radius scan
 
