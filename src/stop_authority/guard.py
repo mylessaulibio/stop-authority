@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import inspect
 import hmac
 import json
 import os
@@ -28,6 +29,83 @@ from .costcap import CostLedger, CostStateCorrupt, fmt, to_amount
 from .log import EvidenceLog, payload_digest
 
 Approver = Callable[[str, Any, str], bool]
+
+
+def _deferred_kind(fn: Any) -> Optional[str]:
+    """'async', 'generator' or 'async generator' if calling fn only returns an
+    object whose body runs later; otherwise None. Looks through
+    functools.partial and at a callable object's __call__."""
+    seen = set()
+    while isinstance(fn, functools.partial) and id(fn) not in seen:
+        seen.add(id(fn))
+        fn = fn.func
+    targets = [fn]
+    if not (inspect.isroutine(fn) or inspect.isclass(fn)):
+        targets.append(getattr(fn, "__call__", None))
+    elif inspect.isclass(fn):
+        targets.append(getattr(fn, "__call__", None))
+    for t in targets:
+        if t is None:
+            continue
+        if inspect.iscoroutinefunction(t):
+            return "async"
+        if inspect.isasyncgenfunction(t):
+            return "async generator"
+        if inspect.isgeneratorfunction(t):
+            return "generator"
+    return None
+
+
+def _deferred_result_kind(result: Any) -> Optional[str]:
+    if inspect.iscoroutine(result):
+        return "coroutine"
+    if inspect.isasyncgen(result):
+        return "async generator"
+    if inspect.isgenerator(result):
+        return "generator"
+    if inspect.isawaitable(result):
+        return "awaitable"
+    return None
+
+
+def _close_deferred(result: Any) -> None:
+    """Close an un-awaited coroutine or generator so its body does not run."""
+    try:
+        if inspect.isasyncgen(result):
+            result.aclose().close()
+        elif inspect.iscoroutine(result) or inspect.isgenerator(result):
+            result.close()
+        else:
+            close = getattr(result, "close", None)
+            if callable(close):
+                close()
+    except Exception:
+        pass
+
+
+def _store_reservation(tool_context: Any, rid: str) -> None:
+    """Hand the reservation id to a later callback through tool_context.state.
+
+    The shared key keeps its old meaning for existing callbacks. When the
+    context names its function call, the id is also written under a key for
+    that call alone, which a parallel call cannot overwrite. Any failure only
+    means the id is not stored; the hold stays open and still counts."""
+    try:
+        state = getattr(tool_context, "state", None)
+        if state is None:
+            return
+        try:
+            state["stop_authority_reservation_id"] = rid
+        except Exception:
+            pass
+        try:
+            call_id = getattr(tool_context, "function_call_id", None)
+        except Exception:
+            call_id = None
+        if isinstance(call_id, str) and call_id:
+            state[f"stop_authority_reservation_id:{call_id}"] = rid
+    except Exception:
+        pass
 
 
 class Stopped(Exception):
@@ -100,6 +178,9 @@ class StopAuthority:
                 raise ValueError("cost_cap must be a finite number that is zero or more")
             self.cost_cap = cap
         self.costs = CostLedger(self.state_dir, agent_id)
+        # With no cost cap, a log lock file that is missing and cannot be created
+        # (read-only folder) does not block the log write. See EvidenceLog._lock.
+        self.log.lock_required = self.cost_cap is not None
 
     # ---- kill switch (state lives in a file, outside the model) ----
     def _kill_state(self) -> dict:
@@ -276,13 +357,34 @@ class StopAuthority:
         if worst_case_cost is None:
             return False, "cost_missing", f"'{action}' gave no worst-case cost and a cost cap is set", info, None
         worst = to_amount(worst_case_cost)
+        worst_text = None
+        if worst is not None:
+            try:
+                worst_text = fmt(worst)
+            except (OverflowError, ValueError, ArithmeticError):
+                worst = None  # too large to write down or add up: not usable
+                too_large = True
+            else:
+                too_large = False
+        else:
+            too_large = False
         if worst is None:
+            if too_large:
+                info["worst_case"] = f"{worst_case_cost.__class__.__name__} too large to record"
+                return (False, "cost_invalid",
+                        f"'{action}' gave a worst-case cost that is too large to record", info, None)
             info["worst_case"] = repr(worst_case_cost)[:80]
             return (False, "cost_invalid",
                     f"'{action}' gave a worst-case cost that is not a finite number of zero or more", info, None)
-        info["worst_case"] = fmt(worst)
-        total = spent + reserved + worst
-        info["total_if_allowed"] = fmt(total)
+        info["worst_case"] = worst_text
+        try:
+            total = spent + reserved + worst
+            total_text = fmt(total)
+        except (OverflowError, ValueError, ArithmeticError):
+            info["worst_case"] = f"{worst_case_cost.__class__.__name__} too large to record"
+            return (False, "cost_invalid",
+                    f"'{action}' gave a worst-case cost that is too large to record", info, None)
+        info["total_if_allowed"] = total_text
         if total > cap:
             return (False, "cost_cap_exceeded",
                     f"'{action}' could cost up to {fmt(worst)}; spent {fmt(spent)} + reserved {fmt(reserved)} "
@@ -399,7 +501,17 @@ class StopAuthority:
         settled: to actual_cost(result) if given, otherwise to the worst case.
         If the tool raises, the hold stays unless release_on_error=True. Set
         release_on_error=True only when an error means the step spent nothing."""
+        accounting = self.cost_cap is not None or worst_case_cost is not None or actual_cost is not None
+
         def wrap(fn: Callable) -> Callable:
+            kind = _deferred_kind(fn) if accounting else None
+            if kind is not None:
+                raise TypeError(
+                    f"guarded() cannot price {'an' if kind[0] in 'aeiou' else 'a'} {kind} function when cost "
+                    "accounting applies, because calling it does not run its body, so the hold would be "
+                    "settled before the work runs. Use guard() before the async work, then settle() "
+                    "with the actual cost after it finishes.")
+
             @functools.wraps(fn)
             def inner(*args, **kwargs):
                 worst = worst_case_cost
@@ -417,6 +529,17 @@ class StopAuthority:
                     if release_on_error and d.reservation_id is not None:
                         self.release(d)
                     raise
+                if accounting:
+                    rkind = _deferred_result_kind(result)
+                    if rkind is not None:
+                        # The body has not run yet. Never settle or release here:
+                        # the hold stays at the worst case.
+                        _close_deferred(result)
+                        raise TypeError(
+                            f"'{action}' returned a {rkind}, so its work has not run yet and its cost "
+                            "is not known. The hold stays at the worst case. guarded() does not support "
+                            "async work: use guard() before it, then settle() with the actual cost "
+                            "after it finishes.")
                 if d.reservation_id is not None:
                     actual = worst
                     if actual_cost is not None:
@@ -438,7 +561,11 @@ class StopAuthority:
         Without it, every call is refused. On a yes, the reservation id is put
         in tool_context.state["stop_authority_reservation_id"] when the context
         has a state mapping, so an after-tool callback can settle it. If the
-        step is never settled, its hold stays."""
+        context has a function_call_id, the id is also stored under that call's
+        own key, "stop_authority_reservation_id:<function_call_id>", so parallel
+        tool calls that share one state do not lose each other's ids. If the id
+        cannot be stored, the hold stays open and still counts against the cap.
+        If the step is never settled, its hold stays."""
         def lookup(name, args):
             w = worst_case_cost
             if isinstance(w, dict):
@@ -457,11 +584,6 @@ class StopAuthority:
             if not d.allowed:
                 return {"status": "refused", "code": d.code, "reason": d.reason}
             if d.reservation_id is not None:
-                try:
-                    state = getattr(tool_context, "state", None)
-                    if state is not None:
-                        state["stop_authority_reservation_id"] = d.reservation_id
-                except Exception:
-                    pass
+                _store_reservation(tool_context, d.reservation_id)
             return None
         return callback

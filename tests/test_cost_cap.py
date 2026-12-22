@@ -571,3 +571,273 @@ def test_release_on_error_is_logged_as_a_release(tmp_path):
         never_ran()
     assert sa.log.entries()[-1]["event"] == "cost_release"
     assert sa.cost_status()["reserved"] == 0
+
+
+# ---- second review: async and generator functions, ADK ids, log lock on read-only folders, huge costs ----
+import functools
+import gc
+import inspect
+import os
+import warnings
+
+
+async def _af():
+    return {"cost": 4}
+
+
+def _gen():
+    yield {"cost": 4}
+
+
+async def _agen():
+    yield {"cost": 4}
+
+
+class _AsyncCall:
+    async def __call__(self):
+        return {"cost": 4}
+
+
+class _GenCall:
+    def __call__(self):
+        yield {"cost": 4}
+
+
+@pytest.mark.parametrize("fn", [_af, _gen, _agen, functools.partial(_af), functools.partial(_gen),
+                                functools.partial(functools.partial(_agen)), _AsyncCall(), _GenCall(),
+                                functools.partial(_AsyncCall())],
+                         ids=["async", "generator", "asyncgen", "partial-async", "partial-gen",
+                              "partial-partial-asyncgen", "callable-async", "callable-gen", "partial-callable-async"])
+@pytest.mark.parametrize("kw", [{"worst_case_cost": 4, "actual_cost": lambda r: 1}, {"worst_case_cost": 4}, {}],
+                         ids=["actual", "worst-only", "cap-only"])
+def test_guarded_rejects_deferred_functions_when_cost_applies(tmp_path, fn, kw):
+    sa = make(tmp_path, cap=10)
+    with pytest.raises(TypeError, match="guard\\(\\) before the async work, then settle\\(\\)"):
+        sa.guarded("charge", **kw)(fn)
+    assert sa.cost_status()["spent"] == 0 and sa.cost_status()["reserved"] == 0
+
+
+def test_guarded_rejects_deferred_function_with_cost_args_and_no_cap(tmp_path):
+    sa = make(tmp_path)
+    with pytest.raises(TypeError):
+        sa.guarded("charge", worst_case_cost=4)(_af)
+    with pytest.raises(TypeError):
+        sa.guarded("charge", actual_cost=lambda r: 1)(_gen)
+
+
+def test_guarded_async_without_cap_or_cost_args_unchanged(tmp_path):
+    sa = make(tmp_path)
+
+    @sa.guarded("charge")
+    async def charge():
+        return "ok"
+
+    @sa.guarded("charge")
+    def items():
+        yield "ok"
+
+    c = charge()
+    assert inspect.iscoroutine(c)
+    c.close()
+    assert list(items()) == ["ok"]
+    assert not cost_file(tmp_path).exists()
+
+
+def test_blocker_repro_async_no_longer_settles_early(tmp_path):
+    sa = make(tmp_path, cap=10)
+    with pytest.raises(TypeError):
+        sa.guarded("charge", worst_case_cost=4, actual_cost=lambda r: 1)(_af)
+    st = sa.cost_status()
+    assert st["spent"] == 0 and st["reserved"] == 0
+
+
+def _sync_returns(kind):
+    def f():
+        if kind == "coroutine":
+            return _af()
+        if kind == "generator":
+            return _gen()
+        return _agen()
+    return f
+
+
+class _Awaitable:
+    def __init__(self):
+        self.closed = False
+
+    def __await__(self):
+        return iter(())
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("kind", ["coroutine", "generator", "async generator"])
+@pytest.mark.parametrize("actual", [lambda r: 1, None, lambda r: 0], ids=["actual-1", "no-actual", "actual-0"])
+def test_returned_deferred_keeps_worst_case_hold_and_raises(tmp_path, kind, actual):
+    sa = make(tmp_path, cap=10)
+    f = sa.guarded("charge", worst_case_cost=4, actual_cost=actual, release_on_error=True)(_sync_returns(kind))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(TypeError, match="has not run yet"):
+            f()
+        gc.collect()
+    st = sa.cost_status()
+    assert st["spent"] == 0 and st["reserved"] == Decimal(4)
+    allowed = [sa.guard("charge", worst_case_cost=3).allowed for _ in range(3)]
+    assert allowed == [True, True, False]
+
+
+def test_returned_awaitable_is_closed_and_hold_stays(tmp_path):
+    sa = make(tmp_path, cap=10)
+    made = []
+
+    def f():
+        a = _Awaitable()
+        made.append(a)
+        return a
+
+    with pytest.raises(TypeError, match="awaitable"):
+        sa.guarded("charge", worst_case_cost=4, actual_cost=lambda r: 1)(f)()
+    assert made[0].closed
+    assert sa.cost_status()["reserved"] == Decimal(4) and sa.cost_status()["spent"] == 0
+
+
+def test_returned_coroutine_with_cost_args_no_cap_raises(tmp_path):
+    sa = make(tmp_path)
+    with pytest.raises(TypeError, match="has not run yet"):
+        sa.guarded("charge", worst_case_cost=4)(_sync_returns("coroutine"))()
+
+
+def test_returned_coroutine_without_cap_or_cost_args_unchanged(tmp_path):
+    sa = make(tmp_path)
+    c = sa.guarded("charge")(_sync_returns("coroutine"))()
+    assert inspect.iscoroutine(c)
+    c.close()
+
+
+def test_sync_function_still_settles(tmp_path):
+    sa = make(tmp_path, cap=10)
+    assert sa.guarded("charge", worst_case_cost=4, actual_cost=lambda r: r["cost"])(lambda: {"cost": 1})() == {"cost": 1}
+    assert sa.cost_status()["spent"] == Decimal(1)
+
+
+class _Tool:
+    name = "charge"
+
+
+class _Ctx:
+    def __init__(self, call_id=None):
+        self.state = {}
+        if call_id is not None:
+            self.function_call_id = call_id
+
+
+def test_adk_parallel_calls_keep_their_own_ids(tmp_path):
+    sa = make(tmp_path, cap=10)
+    cb = sa.adk_before_tool_callback(worst_case_cost=4)
+    shared = {}
+    a, b = _Ctx("call-a"), _Ctx("call-b")
+    a.state = b.state = shared
+    assert cb(_Tool(), {}, a) is None and cb(_Tool(), {}, b) is None
+    ids = sa.cost_status()["open_reservations"]
+    assert len(ids) == 2
+    assert shared["stop_authority_reservation_id:call-a"] != shared["stop_authority_reservation_id:call-b"]
+    assert {shared["stop_authority_reservation_id:call-a"], shared["stop_authority_reservation_id:call-b"]} == set(ids)
+    assert shared["stop_authority_reservation_id"] == shared["stop_authority_reservation_id:call-b"]
+
+
+def test_adk_lost_id_only_leaves_hold_open(tmp_path):
+    sa = make(tmp_path, cap=10)
+    cb = sa.adk_before_tool_callback(worst_case_cost=4)
+
+    class NoState:
+        pass
+
+    class BadState:
+        @property
+        def state(self):
+            raise RuntimeError("no state")
+
+    assert cb(_Tool(), {}) is None
+    assert cb(_Tool(), {}, NoState()) is None
+    refused = cb(_Tool(), {}, BadState())
+    assert refused["code"] == "cost_cap_exceeded"  # the two lost ids are still held
+    st = sa.cost_status()
+    assert st["spent"] == 0 and st["reserved"] == Decimal(8) and len(st["open_reservations"]) == 2
+
+
+def test_adk_state_that_refuses_writes_keeps_hold(tmp_path):
+    sa = make(tmp_path, cap=10)
+
+    class Frozen(dict):
+        def __setitem__(self, k, v):
+            raise RuntimeError("read only")
+
+    ctx = _Ctx("x")
+    ctx.state = Frozen()
+    assert sa.adk_before_tool_callback(worst_case_cost=4)(_Tool(), {}, ctx) is None
+    assert sa.cost_status()["reserved"] == Decimal(4)
+
+
+def _readonly_dir_setup(tmp_path, warm_sa, remove_locks):
+    warm_sa.guard("read_crm")
+    if remove_locks:
+        for p in tmp_path.iterdir():
+            if p.name.endswith(".lock"):
+                p.unlink()
+
+
+needs_perms = pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+
+
+@needs_perms
+def test_no_cap_readonly_folder_without_log_lock_still_allowed(tmp_path):
+    sa = make(tmp_path)
+    _readonly_dir_setup(tmp_path, sa, True)
+    os.chmod(tmp_path, 0o555)
+    try:
+        d = sa.guard("read_crm")
+        assert d.allowed
+        assert not (tmp_path / "bot.log.jsonl.lock").exists()
+    finally:
+        os.chmod(tmp_path, 0o755)
+    assert verify(sa.log.path)[0]
+
+
+@needs_perms
+def test_no_cap_readonly_log_lock_file_still_locks_and_allows(tmp_path):
+    sa = make(tmp_path)
+    sa.guard("read_crm")
+    lock = tmp_path / "bot.log.jsonl.lock"
+    os.chmod(lock, 0o444)
+    try:
+        assert sa.guard("read_crm").allowed
+    finally:
+        os.chmod(lock, 0o644)
+    assert verify(sa.log.path)[0]
+
+
+@needs_perms
+def test_cap_readonly_folder_without_log_lock_still_refused(tmp_path):
+    sa = make(tmp_path, cap=10)
+    sa.guard("charge", worst_case_cost=1)
+    for p in tmp_path.iterdir():
+        if p.name.endswith(".lock"):
+            p.unlink()
+    os.chmod(tmp_path, 0o555)
+    try:
+        d = sa.guard("charge", worst_case_cost=1)
+        assert not d.allowed and d.code == "log_error"
+    finally:
+        os.chmod(tmp_path, 0o755)
+
+
+def test_huge_worst_case_is_cost_invalid(tmp_path):
+    sa = make(tmp_path, cap=10)
+    for w in (Decimal("1E+1000000"), Decimal("1E+999999999")):
+        d = sa.guard("charge", worst_case_cost=w)
+        assert not d.allowed and d.code == "cost_invalid"
+        assert "too large" in d.reason and "lock" not in d.reason
+    assert sa.cost_status()["reserved"] == 0
+    assert sa.guard("charge", worst_case_cost=1).allowed

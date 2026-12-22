@@ -77,7 +77,16 @@ def file_lock(lock_path: str | os.PathLike, what: str = "the lock file", create_
             return
         if create_dir:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock_path, "a+b")
+        try:
+            fh = open(lock_path, "a+b")
+        except PermissionError:
+            # The lock file may exist but not be writable. A lock can still be
+            # taken on a read-only handle. If the file does not exist and its
+            # folder is not writable, this raises again.
+            try:
+                fh = open(lock_path, "rb")
+            except FileNotFoundError:
+                raise
         try:
             if os.name == "nt" and os.fstat(fh.fileno()).st_size == 0:  # pragma: no cover
                 fh.write(b"\0")
