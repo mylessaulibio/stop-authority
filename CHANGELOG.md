@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tests: added `platform-tests.yml`, which runs the test suite on Linux, macOS and Windows with Python 3.10 and 3.13, on every push and pull request, on manual runs, and once a week on Mondays. It has read-only permissions and never publishes. The README states the Dec 22, 2026 results, including one failed Windows run on Python 3.10.
+- Tests: added `platform-tests.yml`, which runs the test suite on Linux, macOS and Windows with Python 3.10 and 3.13, on every push and pull request, on manual runs, and once a week on Mondays. It has read-only permissions and never publishes. The README states the Dec 22, 2026 results, including one failed Windows run on Python 3.10. The cause of that failure was later reproduced on Windows: a `PermissionError` while a new log lock file is first written, which makes the guard refuse the action with `log_error`. No allowed action went unrecorded. No fix is released yet.
 
 ## 0.2.1 (22 December 2026)
 
