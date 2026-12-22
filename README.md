@@ -172,6 +172,18 @@ stop-authority scan examples/outreach-agent.mcp.json
   stop-authority leak-check --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --grace 5 --skew 120
   ```
 
+## Want this running in-house?
+
+When someone presses stop, what does your agent still do? We find out together in two weeks, on one agent, in your staging copy.
+
+Your team stays at the keyboard. I never touch your systems, data or keys.
+
+**Ready to start:** one agent picked, one person who can press stop, a backup, and a staging copy.
+
+**Complete when:** your team has timed the stop, listed what still happened after it, and watched the check refuse an action. Every open gap has an owner and a date.
+
+Start with a [free 15-minute call](https://calendly.com/myles-aihabits/score-read-back).
+
 ## Using it? Tell me.
 
 If stop-authority is part of your setup, or you tried it and it didn't fit, I'd like to hear how. Send a note through [aihabits.ai/contact](https://aihabits.ai/contact.html) or open an issue. To thank you for your time, I'll give you a free 15-minute call on how your agents stop, and if you'd like, a spotlight on your use case across LinkedIn, X and Substack.
