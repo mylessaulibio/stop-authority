@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (22 December 2026)
 
-- Tests: added `platform-tests.yml`, which runs the test suite on Linux, macOS and Windows with Python 3.10 and 3.13, on every push to `main` and every pull request, on manual runs, and once a week on Mondays. It has read-only permissions and never publishes. The README states the Dec 22, 2026 results, including one failed Windows run on Python 3.10. The cause of that failure was later reproduced on Windows: a `PermissionError` while a new log lock file is first written, which makes the guard refuse the action with `log_error`. No allowed action went unrecorded. No fix is released yet.
+Windows log fix. No change to decisions or to the log format.
+
+- Windows fix: on Windows, `file_lock()` in `locks.py` writes one byte into a new, empty lock file before it takes the lock. When several processes start together and the lock file is new, another process can already hold the lock on that byte, and the write can raise `PermissionError` outside the retry loop. The guard then refuses the action with `log_error`, and that refusal is not written to the log. The bug is present in 0.2.1. On Dec 22, 2026, the same test scenario was repeated on Windows with a fresh state folder each time: 0.2.1 failed 8 times in 3,000 attempts, 1 time in 1,500 on Python 3.10 and 7 times in 1,500 on Python 3.13. In every failure the refused action was not logged. No allowed action went unrecorded in any attempt, and the chain stayed intact. The byte is now written with `os.write`, and a `PermissionError` is retried for up to 30 seconds, like the lock itself. With the fix, the scenario failed 0 times in 2,400 attempts on Windows, 1,200 each on Python 3.10 and 3.13.
+- Change to know about: if the lock file is empty and cannot be written at all, for example a read-only handle on an empty file, the code now retries for up to 30 seconds and then raises, instead of raising at once. The action is still refused either way.
+- Tests: added `platform-tests.yml`, which runs the test suite on Linux, macOS and Windows with Python 3.10 and 3.13, on every push to `main` and every pull request, on manual runs, and once a week on Mondays. It has read-only permissions and never publishes.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
 
 ## 0.2.1 (22 December 2026)
 
