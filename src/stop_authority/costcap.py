@@ -24,17 +24,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Optional
 
-if os.name == "nt":  # pragma: no cover - Windows path, not run in tests
-    import msvcrt
-else:
-    import fcntl
+from .locks import file_lock
 
 STATE_VERSION = 1
-_LOCK_TIMEOUT_S = 30.0
-
-_registry_guard = threading.Lock()
-_thread_locks: dict[str, threading.RLock] = {}
-_held = threading.local()
 
 
 class CostStateCorrupt(Exception):
@@ -65,38 +57,6 @@ def fmt(d: Optional[Decimal]) -> Optional[str]:
     return None if d is None else format(d, "f")
 
 
-def _thread_lock(key: str) -> threading.RLock:
-    with _registry_guard:
-        lock = _thread_locks.get(key)
-        if lock is None:
-            lock = _thread_locks[key] = threading.RLock()
-        return lock
-
-
-def _lock_file(fh) -> None:
-    deadline = time.monotonic() + _LOCK_TIMEOUT_S
-    while True:
-        try:
-            if os.name == "nt":  # pragma: no cover
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except OSError:
-            if time.monotonic() > deadline:
-                raise TimeoutError("could not lock the cost state in time")
-            time.sleep(0.005)
-
-
-def _unlock_file(fh) -> None:
-    if os.name == "nt":  # pragma: no cover
-        fh.seek(0)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-    else:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-
-
 class CostLedger:
     def __init__(self, state_dir: str | os.PathLike, agent_id: str):
         self.dir = Path(state_dir)
@@ -106,33 +66,9 @@ class CostLedger:
 
     @contextmanager
     def locked(self):
-        """Exclusive across threads (RLock, re-entrant) and processes (file lock)."""
-        tlock = _thread_lock(self._key)
-        with tlock:
-            depth = getattr(_held, "depth", {})
-            if depth.get(self._key):
-                depth[self._key] += 1
-                try:
-                    yield
-                finally:
-                    depth[self._key] -= 1
-                return
-            self.dir.mkdir(parents=True, exist_ok=True)
-            fh = open(self.lock_path, "a+b")
-            try:
-                if os.name == "nt" and os.fstat(fh.fileno()).st_size == 0:  # pragma: no cover
-                    fh.write(b"\0")
-                    fh.flush()
-                _lock_file(fh)
-                depth[self._key] = 1
-                _held.depth = depth
-                try:
-                    yield
-                finally:
-                    depth[self._key] = 0
-                    _unlock_file(fh)
-            finally:
-                fh.close()
+        """Exclusive across threads (re-entrant) and processes (file lock)."""
+        with file_lock(self.lock_path, "the cost state", create_dir=True):
+            yield
 
     # ---- state (call only while locked) ----
     def load(self) -> dict:

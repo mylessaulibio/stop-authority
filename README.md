@@ -105,13 +105,19 @@ How it works:
 
 - With no `cost_cap`, nothing changes.
 - A step that ends exactly on the cap is allowed.
-- The worst case is held until you call `settle(decision, actual_cost)`. A step that never settles, or crashes, keeps its hold. `release(decision)` gives back a hold for a step that did not run. Settling or releasing twice changes nothing.
+- The worst case is held until you call `settle(decision, actual_cost)`. A step that never settles, or crashes, keeps its hold. `release(decision)` gives back a hold. Use `release()` and `release_on_error=True` only for a step that is known not to have spent anything. If the step may have spent, leave the hold or settle it to the real cost. Settling or releasing twice changes nothing.
+- Each hold, settlement and release is written to the evidence log. A hold is logged with its reservation id and worst case. A settlement (`cost_settle`) adds the actual amount. A release (`cost_release`) adds the release reason. If the log cannot be written after a settle or release, the spend state is still saved, but that entry is missing from the log.
 - If the actual cost is above the estimate, the full actual cost is recorded, and later steps are refused if the total is over the cap.
 - With a cap set, a missing, negative, NaN or infinite worst-case cost is refused, and so is spend state that cannot be read. Costs must be numbers (`int`, `float` or `Decimal`); `Decimal` avoids float rounding.
 - A pulled stop, a missing allow or a denied approval still refuses first. Any other refusal, or a failed log write, leaves nothing held.
+- The stop, allowlist and approval checks run before the spend lock is taken, so a slow approval does not hold up other steps.
 - Cap refusals have their own codes: `cost_cap_exceeded`, `cost_missing`, `cost_invalid`, `cost_state_corrupt` and `cost_state_error`. Each is logged with `"system_failure": true`, because hitting the cap is the system failing to stay in budget, not the agent being careful.
 - The cap and the worst-case cost come from your code. Values in the payload cannot raise the cap.
 - Spend state is `<agent_id>.cost.json` in `state_dir`, guarded by a lock file, so threads and processes that share `state_dir` share one budget, and it survives a restart.
+
+The stop is read again right before a yes is recorded, with or without a cost cap. A stop pulled while an approval was pending is refused as `stopped`, and nothing is held. A tiny window remains: a stop pulled after that last check, before the yes is written or before the step acts, is not seen by that call. The next call sees it.
+
+The evidence log reads the last hash and writes the new line under one lock, held across threads and processes. This covers every writer: `guard()`, `kill()`, `lift()`, `record_stop()` and leak checks. The lock file is `<log file>.lock` next to the log. If the log lock cannot be taken, the action is refused. The log format is unchanged.
 
 `@sa.guarded("charge_card", worst_case_cost=...)` takes a number or a function of the tool's arguments. With a cap set and no worst-case cost, every call is refused. After the tool returns it settles to `actual_cost(result)` if you give one, otherwise to the worst case. If the tool raises, the hold stays unless `release_on_error=True`.
 

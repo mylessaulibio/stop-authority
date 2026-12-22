@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .locks import file_lock
+
 GENESIS = "0" * 64
 
 
@@ -30,6 +32,10 @@ class EvidenceLog:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def lock_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".lock")
+
     def _last_hash(self) -> str:
         if not self.path.exists():
             return GENESIS
@@ -42,15 +48,25 @@ class EvidenceLog:
         return last
 
     def append(self, event: dict) -> dict:
-        entry = dict(event)
-        entry["ts"] = entry.get("ts") or time.time()
-        entry["prev"] = self._last_hash()
-        entry["hash"] = hashlib.sha256(_canonical(entry)).hexdigest()
-        with self.path.open("a") as fh:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        return entry
+        """Add one entry. Reading the last hash and writing the new line happen
+        under one lock held across threads and processes, so writers that
+        share the log cannot chain two entries to the same previous hash.
+
+        Lock order: a caller that holds the spend lock (cost cap) may call
+        append, which takes the log lock. Nothing takes the spend lock while
+        holding the log lock. If the lock cannot be taken, this raises, and
+        the guard treats that like any failed log write: no record, no action.
+        """
+        with file_lock(self.lock_path, "the evidence log"):
+            entry = dict(event)
+            entry["ts"] = entry.get("ts") or time.time()
+            entry["prev"] = self._last_hash()
+            entry["hash"] = hashlib.sha256(_canonical(entry)).hexdigest()
+            with self.path.open("a") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            return entry
 
     def entries(self) -> list[dict]:
         if not self.path.exists():

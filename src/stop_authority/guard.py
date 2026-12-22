@@ -6,6 +6,7 @@ Every path that is not a clear "yes" is a "no":
   - kill switch on, or its state unreadable -> deny
   - approval needed and approver says no, times out, errors or is missing -> deny
   - evidence log cannot be written        -> deny (no record, no action)
+  - stop pulled while approval was pending -> deny
   - cost cap set and spent + reserved + worst case would go over it -> deny
   - cost cap set and the worst-case cost is missing or not usable  -> deny
   - cost cap set and the spend state is unreadable                 -> deny
@@ -165,29 +166,62 @@ class StopAuthority:
         worst-case cost as worst_case_cost. On a yes, the returned Decision
         carries a reservation_id; pass it to settle() with the actual cost
         once the step finishes. The cap and the cost come from code, never
-        from the payload."""
-        if self.cost_cap is None:
-            return self._guard(action, payload, session)
-        try:
-            with self.costs.locked():
-                return self._guard(action, payload, session, worst_case_cost)
-        except Exception as exc:
-            # Could not take the spend lock: refuse, and hold nothing.
-            return self._cost_lock_failed(action, payload, session, exc)
+        from the payload.
 
-    def _guard(self, action: str, payload: Any, session: str, worst_case_cost: Any = None) -> Decision:
-        cost_info: Optional[dict] = None
-        reserved_id: Optional[str] = None
+        The stop, allowlist and approval checks run before the spend lock is
+        taken, so a slow approval does not hold up other steps. If every
+        check said yes, the stop is read again right before the yes is
+        recorded, so a stop pulled while approval was pending is refused."""
         try:
             allowed, code, reason = self._decide(action, payload, session)
         except Exception as exc:
             allowed, code, reason = False, "guard_error", f"guard failed closed: {exc.__class__.__name__}"
+        if self.cost_cap is None or not allowed:
+            # No cap, or already refused: no spend lock needed, nothing can be held.
+            return self._guard(action, payload, session, worst_case_cost, decided=(allowed, code, reason))
+        try:
+            with self.costs.locked():
+                return self._guard(action, payload, session, worst_case_cost, decided=(allowed, code, reason))
+        except Exception as exc:
+            # Could not take the spend lock: refuse, and hold nothing.
+            return self._cost_lock_failed(action, payload, session, exc)
+
+    def _recheck_stop(self) -> Optional[tuple[str, str]]:
+        state = self._kill_state()
+        if state.get("killed"):
+            return "stopped", f"stopped by {state.get('by', 'unknown')}: {state.get('reason', '')}".strip()
+        return None
+
+    def _guard(self, action: str, payload: Any, session: str, worst_case_cost: Any = None,
+               decided: Optional[tuple[bool, str, str]] = None) -> Decision:
+        cost_info: Optional[dict] = None
+        reserved_id: Optional[str] = None
+        if decided is None:
+            try:
+                decided = self._decide(action, payload, session)
+            except Exception as exc:
+                decided = (False, "guard_error", f"guard failed closed: {exc.__class__.__name__}")
+        allowed, code, reason = decided
         # The cost check runs only after every other check said yes, so a pulled
         # stop, a missing allow or a denied approval still refuses first.
         if self.cost_cap is not None and allowed:
             allowed, code, cost_reason, cost_info, reserved_id = self._check_cost(action, worst_case_cost)
             if not allowed:
                 reason = cost_reason
+        # Read the stop again right before the yes is recorded. A stop pulled
+        # while approval was pending, or while waiting for the spend lock, wins.
+        if allowed:
+            stopped = self._recheck_stop()
+            if stopped is not None:
+                allowed, (code, reason) = False, stopped
+                if reserved_id is not None:
+                    try:
+                        self.costs.release(reserved_id)
+                    except Exception:
+                        pass  # worst case: the hold stays, which fails closed
+                    reserved_id = None
+                    if cost_info is not None:
+                        cost_info.pop("reservation_id", None)
         entry_body = {
             "event": "decision", "agent_id": self.agent_id, "action": action,
             "allowed": allowed, "code": code, "reason": reason, "session": session,
@@ -195,7 +229,7 @@ class StopAuthority:
         }
         if cost_info is not None:
             entry_body["cost"] = cost_info
-            if not allowed:
+            if not allowed and code != "stopped":
                 # A cap hit is the system failing to stay inside its budget,
                 # not the agent being careful.
                 entry_body["system_failure"] = True
@@ -263,7 +297,7 @@ class StopAuthority:
         return True, "allowed", f"'{action}' is on the allowlist and within the cost cap", info, rid
 
     # ---- settling a held worst case to the actual cost ----
-    def settle(self, reservation: "Decision | str", actual_cost: Any) -> Decision:
+    def settle(self, reservation: "Decision | str", actual_cost: Any, *, _release: bool = False) -> Decision:
         """Replace a held worst case with the step's actual cost.
 
         reservation is the Decision from guard() or its reservation_id.
@@ -278,14 +312,14 @@ class StopAuthority:
                             self.agent_id, self.stop_owner)
         try:
             with self.costs.locked():
-                return self._settle(rid, actual_cost, action)
+                return self._settle(rid, actual_cost, action, release=_release)
         except Exception as exc:
             return Decision(False, "cost_state_error",
                             f"could not settle ({exc.__class__.__name__}); check cost_status() before retrying",
                             action, self.agent_id, self.stop_owner,
                             reservation_id=rid if isinstance(rid, str) else None)
 
-    def _settle(self, rid: Any, actual_cost: Any, action: str) -> Decision:
+    def _settle(self, rid: Any, actual_cost: Any, action: str, release: bool = False) -> Decision:
         info: dict = {"cap": fmt(self.cost_cap), "reservation_id": rid if isinstance(rid, str) else None}
         ok = False
         try:
@@ -318,7 +352,14 @@ class StopAuthority:
             if state is not None:
                 info.update({"spent": fmt(state["spent"]), "reserved": fmt(self.costs.reserved(state))})
                 info["over_cap"] = state["spent"] + self.costs.reserved(state) > self.cost_cap
-        event = {"event": "cost_settle", "agent_id": self.agent_id, "action": action, "ok": ok,
+        if release:
+            if ok:
+                code, reason = "released", "hold released; the step is known not to have spent anything"
+                info["release_reason"] = "released by the caller; the step is known not to have spent anything"
+            event_name = "cost_release"
+        else:
+            event_name = "cost_settle"
+        event = {"event": event_name, "agent_id": self.agent_id, "action": action, "ok": ok,
                  "code": code, "reason": reason, "cost": info, "stop_owner": self.stop_owner}
         if info.get("over_cap"):
             event["system_failure"] = True
@@ -331,15 +372,14 @@ class StopAuthority:
                         rid if isinstance(rid, str) else None)
 
     def release(self, reservation: "Decision | str") -> Decision:
-        """Give back a hold for a step that did not run (for example, the tool
-        raised before doing anything). Counts as settling at zero. Releasing
-        twice changes nothing."""
+        """Give back a hold for a step that is known not to have spent anything
+        (for example, the tool refused before doing anything). Use it only when
+        you know that. If the step may have spent, leave the hold or settle it
+        to the real cost. Counts as settling at zero, and is logged as a
+        cost_release entry with the reservation id, the worst case and the
+        release reason. Releasing twice changes nothing."""
         rid = reservation.reservation_id if isinstance(reservation, Decision) else reservation
-        d = self.settle(rid if rid is not None else "", 0)
-        if d.code == "settled":
-            d = Decision(True, "released", "hold released; the step did not run", d.action, d.agent_id,
-                         d.stop_owner, d.entry_hash, d.reservation_id)
-        return d
+        return self.settle(rid if rid is not None else "", 0, _release=True)
 
     def cost_status(self) -> dict:
         """Spent, reserved, cap and open holds. Raises CostStateCorrupt if unreadable."""
@@ -357,7 +397,8 @@ class StopAuthority:
         function called with the tool's *args and **kwargs that returns one.
         Without it, every call is refused. After the tool returns, the hold is
         settled: to actual_cost(result) if given, otherwise to the worst case.
-        If the tool raises, the hold stays unless release_on_error=True."""
+        If the tool raises, the hold stays unless release_on_error=True. Set
+        release_on_error=True only when an error means the step spent nothing."""
         def wrap(fn: Callable) -> Callable:
             @functools.wraps(fn)
             def inner(*args, **kwargs):

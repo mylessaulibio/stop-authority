@@ -370,3 +370,204 @@ def test_unlockable_spend_state_fails_closed(tmp_path):
     assert decisions(sa)[-1]["system_failure"] is True
     assert sa.settle("abc", 1).code == "cost_state_error"
     assert make(tmp_path).guard("charge").allowed  # no cap: unaffected
+
+
+# ---- review fixes: log lock, stop during approval, slow approval, killed process ----
+
+def _log_race_worker(state_dir, n):
+    sys.path.insert(0, SRC)
+    from stop_authority import StopAuthority
+    sa = StopAuthority("bot", "Owner", allow=["x"], state_dir=state_dir)
+    for i in range(n):
+        if i % 5 == 4:
+            sa.log.append({"event": "note", "i": i})  # a direct append, as leak checks do
+        else:
+            sa.guard("x")
+
+
+def test_processes_writing_the_log_without_a_cap_keep_the_chain(tmp_path):
+    make(tmp_path)
+    ctx = mp.get_context("spawn")
+    ps = [ctx.Process(target=_log_race_worker, args=(str(tmp_path), 25)) for _ in range(4)]
+    [p.start() for p in ps]
+    [p.join(60) for p in ps]
+    sa = make(tmp_path)
+    assert len(sa.log.entries()) == 100
+    assert verify(sa.log.path) == (True, None, "chain intact")
+
+
+def test_threads_writing_the_log_keep_the_chain(tmp_path):
+    sa = make(tmp_path)
+    barrier = threading.Barrier(8)
+
+    def run():
+        barrier.wait()
+        for _ in range(20):
+            sa.guard("read_crm")
+
+    ts = [threading.Thread(target=run) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(sa.log.entries()) == 160
+    assert verify(sa.log.path)[0]
+
+
+def test_kill_lift_and_guard_from_processes_keep_the_chain(tmp_path):
+    make(tmp_path)
+    code = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from stop_authority import StopAuthority\n"
+        "sa = StopAuthority('bot', 'Owner', allow=['x'], state_dir=%r)\n"
+        "for _ in range(15):\n"
+        "    sa.guard('x'); sa.kill('anyone'); sa.lift('Owner')\n"
+    ) % (SRC, str(tmp_path))
+    ps = [subprocess.Popen([sys.executable, "-c", code]) for _ in range(3)]
+    assert all(p.wait(60) == 0 for p in ps)
+    sa = make(tmp_path)
+    assert len(sa.log.entries()) == 135
+    assert verify(sa.log.path)[0]
+
+
+def test_unlockable_log_means_no_action(tmp_path):
+    sa = make(tmp_path)
+    sa.log.lock_path.mkdir()  # the log lock path cannot be opened as a file
+    d = sa.guard("read_crm")
+    assert not d.allowed and d.code == "log_error"
+    capped = make(tmp_path, cap=10)
+    d = capped.guard("charge", worst_case_cost=5)
+    assert not d.allowed and d.code == "log_error" and d.reservation_id is None
+    assert capped.cost_status()["reserved"] == 0
+
+
+def _approver_that_waits(started, go, answer=True):
+    def approver(action, payload, session):
+        started.set()
+        go.wait(20)
+        return answer
+    return approver
+
+
+@pytest.mark.parametrize("cap", [None, 10])
+def test_stop_pulled_during_approval_is_refused(tmp_path, cap):
+    started, go = threading.Event(), threading.Event()
+    sa = make(tmp_path, cap=cap, require_approval=["charge"],
+              approver=_approver_that_waits(started, go))
+    out = []
+    t = threading.Thread(target=lambda: out.append(
+        sa.guard("charge", worst_case_cost=3) if cap else sa.guard("charge")))
+    t.start()
+    assert started.wait(10)
+    sa.kill("anyone", reason="pulled while approval was pending")
+    go.set()
+    t.join(10)
+    d = out[0]
+    assert not d.allowed and d.code == "stopped" and d.reservation_id is None
+    assert decisions(sa)[-1]["code"] == "stopped"
+    assert "system_failure" not in decisions(sa)[-1]
+    if cap:
+        assert sa.cost_status()["reserved"] == 0
+    assert verify(sa.log.path)[0]
+
+
+@pytest.mark.parametrize("cap", [None, 10])
+def test_stop_pulled_during_approval_from_another_process_is_refused(tmp_path, cap):
+    started, go = threading.Event(), threading.Event()
+    sa = make(tmp_path, cap=cap, require_approval=["charge"],
+              approver=_approver_that_waits(started, go))
+    out = []
+    t = threading.Thread(target=lambda: out.append(
+        sa.guard("charge", worst_case_cost=3) if cap else sa.guard("charge")))
+    t.start()
+    assert started.wait(10)
+    code = ("import sys; sys.path.insert(0, %r)\n"
+            "from stop_authority import StopAuthority\n"
+            "StopAuthority('bot', 'Owner', state_dir=%r).kill('anyone')\n") % (SRC, str(tmp_path))
+    assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0
+    go.set()
+    t.join(10)
+    assert out[0].code == "stopped"
+    if cap:
+        assert sa.cost_status()["reserved"] == 0
+
+
+def test_approval_still_allows_when_no_stop_is_pulled(tmp_path):
+    sa = make(tmp_path, cap=10, require_approval=["charge"], approver=lambda a, p, s: True)
+    d = sa.guard("charge", worst_case_cost=3)
+    assert d.allowed and d.reservation_id  # the cost check sets the yes code to allowed
+    assert make(tmp_path, require_approval=["charge"], approver=lambda a, p, s: True).guard("charge").allowed
+
+
+def test_slow_approver_does_not_block_another_step(tmp_path):
+    started, go = threading.Event(), threading.Event()
+    sa = make(tmp_path, cap=10, require_approval=["charge"],
+              approver=_approver_that_waits(started, go))
+    out = []
+    t = threading.Thread(target=lambda: out.append(sa.guard("charge", worst_case_cost=3)))
+    t.start()
+    try:
+        assert started.wait(10)
+        other = make(tmp_path, cap=10)  # another instance, same state_dir
+        done = []
+        t2 = threading.Thread(target=lambda: done.append(other.guard("read_crm", worst_case_cost=1)))
+        t2.start()
+        t2.join(5)
+        assert not t2.is_alive(), "another step waited on the pending approval"
+        assert done[0].allowed and done[0].reservation_id
+        assert other.settle(done[0], 1).code == "settled"
+    finally:
+        go.set()
+        t.join(10)
+    assert out[0].allowed
+
+
+def test_hold_survives_a_process_killed_between_hold_and_settle(tmp_path):
+    import os
+    import signal
+    code = (
+        "import sys, os, signal, time; sys.path.insert(0, %r)\n"
+        "from stop_authority import StopAuthority\n"
+        "sa = StopAuthority('bot', 'Owner', allow=['charge'], state_dir=%r, cost_cap=10)\n"
+        "d = sa.guard('charge', worst_case_cost=7)\n"
+        "print(d.allowed, d.reservation_id, flush=True)\n"
+        "time.sleep(60)  # the step is running; never settles\n"
+    ) % (SRC, str(tmp_path))
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline().split()
+    assert line[0] == "True"
+    rid = line[1]
+    proc.send_signal(signal.SIGKILL)  # killed, not a clean exit
+    assert proc.wait(10) == -signal.SIGKILL
+    restarted = make(tmp_path, cap=10)
+    st = restarted.cost_status()
+    assert st["reserved"] == Decimal(7) and rid in st["open_reservations"]
+    assert restarted.guard("charge", worst_case_cost=4).code == "cost_cap_exceeded"
+
+
+def test_settle_and_release_are_in_the_evidence_log(tmp_path):
+    sa = make(tmp_path, cap=10)
+    a = sa.guard("charge", worst_case_cost=3)
+    sa.settle(a, 2)
+    b = sa.guard("charge", worst_case_cost=4)
+    sa.release(b)
+    ev = sa.log.entries()
+    s = [e for e in ev if e["event"] == "cost_settle"][-1]
+    assert s["cost"]["reservation_id"] == a.reservation_id
+    assert s["cost"]["worst_case"] == "3" and s["cost"]["actual"] == "2"
+    r = [e for e in ev if e["event"] == "cost_release"][-1]
+    assert r["code"] == "released" and r["cost"]["reservation_id"] == b.reservation_id
+    assert r["cost"]["worst_case"] == "4" and r["cost"]["actual"] == "0"
+    assert "known not to have spent" in r["cost"]["release_reason"]
+    assert verify(sa.log.path)[0]
+
+
+def test_release_on_error_is_logged_as_a_release(tmp_path):
+    sa = make(tmp_path, cap=10)
+
+    @sa.guarded("charge", worst_case_cost=2, release_on_error=True)
+    def never_ran():
+        raise ValueError("refused before acting")
+
+    with pytest.raises(ValueError):
+        never_ran()
+    assert sa.log.entries()[-1]["event"] == "cost_release"
+    assert sa.cost_status()["reserved"] == 0
