@@ -67,6 +67,77 @@ sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull i
 sa.lift(by="Jordan Lee")                                       # only the owner can lift it
 ```
 
+## Pre-call cost cap
+
+Optional. Set `cost_cap` and the guard prices the worst case of a step before the step runs. If spent + reserved + worst case would go over the cap, the step is refused before it acts. A check that runs after the call can only report money that is already gone.
+
+This is on GitHub `main`. It is not in the PyPI 0.1.0 release, so `pip install stop-authority` does not include it yet. To get it, install from GitHub:
+
+```bash
+pip install git+https://github.com/mylessaulibio/stop-authority.git
+```
+
+```python
+from decimal import Decimal
+from stop_authority import StopAuthority
+
+sa = StopAuthority("billing-bot", "Owner", allow=["charge_card"], cost_cap=Decimal("1.00"))
+
+worst = Decimal("0.40") * Decimal("1.03")  # priced by your code, before the call
+d = sa.guard("charge_card", {"amount": "0.40"}, worst_case_cost=worst)
+if d.allowed:
+    charged = run_the_charge()               # your step
+    sa.settle(d, charged)                   # the hold is replaced by the actual cost
+else:
+    print(d.code, d.reason)                 # for example cost_cap_exceeded
+```
+
+Output from `python examples/cost_cap.py`, three charges of 0.40 with a worst case of 3% on top, under a cap of 1.00:
+
+```
+ran: worst case 0.4120 actual 0.4080
+ran: worst case 0.4120 actual 0.4080
+refused: cost_cap_exceeded - 'charge_card' could cost up to 0.4120; spent 0.8160 + reserved 0 + 0.4120 = 1.2280 is over the cap of 1.00
+spent 0.8160 reserved 0 cap 1.00
+```
+
+How it works:
+
+- With no `cost_cap`, decisions are the same as before. One file is new: the evidence log now writes under a lock, so a `<log file>.lock` file is created next to the log.
+- A step that ends exactly on the cap is allowed.
+- The worst case is held until you call `settle(decision, actual_cost)`. A step that never settles, or crashes, keeps its hold. `release(decision)` gives back a hold. Use `release()` and `release_on_error=True` only for a step that is known not to have spent anything. If the step may have spent, leave the hold or settle it to the real cost. Settling or releasing twice changes nothing.
+- Each hold, settlement and release is written to the evidence log. A hold is logged with its reservation id and worst case. A settlement (`cost_settle`) adds the actual amount. A release (`cost_release`) adds the release reason. If the log cannot be written after a settle or release, the spend state is still saved, but that entry is missing from the log, and `verify()` still reports the chain as intact, because the missing entry leaves no break in the chain.
+- If the actual cost is above the estimate, the full actual cost is recorded, and later steps are refused if the total is over the cap.
+- With a cap set, a missing, negative, NaN or infinite worst-case cost is refused, and so is spend state that cannot be read. Costs must be numbers (`int`, `float` or `Decimal`); `Decimal` avoids float rounding.
+- A pulled stop, a missing allow or a denied approval still refuses first. Any other refusal, or a failed log write, leaves nothing held.
+- The stop, allowlist and approval checks run before the spend lock is taken, so a slow approval does not hold up other steps.
+- Cap refusals have their own codes: `cost_cap_exceeded`, `cost_missing`, `cost_invalid`, `cost_state_corrupt` and `cost_state_error`. Each is logged with `"system_failure": true`, because hitting the cap is the system failing to stay in budget, not the agent being careful.
+- The cap and the worst-case cost come from your code. Values in the payload cannot raise the cap.
+- Spend state is `<agent_id>.cost.json` in `state_dir`, guarded by a lock file, so threads and processes that share `state_dir` share one budget, and it survives a restart.
+
+The stop is read again right before a yes is recorded, with or without a cost cap. A stop pulled while an approval was pending is refused as `stopped`, and nothing is held. A tiny window remains: a stop pulled after that last check, before the yes is written or before the step acts, is not seen by that call. The next call sees it.
+
+The evidence log reads the last hash and writes the new line under one lock, held across threads and processes. This covers every writer: `guard()`, `kill()`, `lift()`, `record_stop()` and leak checks. The lock file is `<log file>.lock` next to the log. If the log lock cannot be taken, the action is refused. The log format is unchanged. A lock file that exists but is not writable is still locked, through a read-only handle. With no `cost_cap`, if the lock file does not exist and cannot be created because its folder is not writable, the entry is written without the lock, as before. With a `cost_cap`, that case is refused as `log_error`.
+
+`@sa.guarded("charge_card", worst_case_cost=...)` takes a number or a function of the tool's arguments. With a cap set and no worst-case cost, every call is refused. After the tool returns it settles to `actual_cost(result)` if you give one, otherwise to the worst case. If the tool raises, the hold stays unless `release_on_error=True`.
+
+`guarded()` is for normal functions that finish before they return. When cost accounting applies (a `cost_cap` is set, or `worst_case_cost` or `actual_cost` is given), decorating an `async def` function, a generator function or an async generator function raises `TypeError` at decoration time. This includes `functools.partial` and callable objects whose `__call__` is one of those. Calling such a function does not run its body, so the hold would be settled before the work ran. If a normal function returns a coroutine or other awaitable, a generator or an async generator, `guarded()` closes it so its body does not run, keeps the hold at the worst case, and raises `TypeError`. For async work, call `guard()` yourself before it starts, then `settle()` with the actual cost after it finishes. With no `cost_cap` and no cost arguments, `guarded()` behaves as before.
+
+`sa.adk_before_tool_callback(worst_case_cost=...)` takes a number, a dict of tool name to number, or a function `(tool_name, args)`. With a cap set and no worst-case cost, every call is refused. On a yes, the reservation id is placed in `tool_context.state["stop_authority_reservation_id"]` when the context has a state mapping, so a later callback can settle it. If the context has a `function_call_id`, the id is also placed under `tool_context.state["stop_authority_reservation_id:<function_call_id>"]`, one key per tool call, so parallel tool calls that share one state keep their own ids. Settle parallel calls from that per-call key. If `tool_context` is missing, has no state, or the state refuses the write, the id is not stored, and the hold stays open and still counts against the cap. This callback was not tested against real Google ADK.
+
+Limits:
+
+- The guard trusts the worst-case cost your code gives it. If that estimate is too low, one step can go over the cap. The overrun is recorded and later steps are blocked.
+- Only steps that go through this guard are counted. Spending through another path is not seen.
+- A hold from a crashed step stays until someone settles or releases it. There is no automatic timeout.
+- Settled reservation ids are kept in the state file so a second settle cannot release anything, so the file grows with the number of settled steps.
+- The lock works across processes on one machine. It is not meant for `state_dir` on a network file share.
+- Anyone who can write to `state_dir` can edit the spend state. The evidence log is hash-chained; the spend state file is not.
+- If `<agent_id>.cost.json` is deleted, the total starts again from zero and every open hold is dropped. A missing file counts as no spending yet.
+- The cap is not stored in the state file. Instances that share one `state_dir` for the same `agent_id` must use the same `cost_cap`. A second instance with a higher cap can allow spending up to its own cap.
+- Parallel ADK tool calls that share one state overwrite the single `stop_authority_reservation_id` key. If a later callback settles whatever id is in that key, it can settle a different call's hold. Use the per-call key where `function_call_id` is available.
+- Tested on Linux with Python 3.13. The Windows lock path is written but has not been run on Windows.
+
 ## Blast radius scan
 
 ```bash

@@ -59,19 +59,20 @@ Honesty rules built into the check:
 - Kill switch: anyone may pull it; only the owner can lift it (optionally with an owner key). State lives in a file outside the model, so every process sees it. An unreadable switch counts as pulled.
 - No record, no action: if the log cannot be written, the action is denied.
 - Ships as a decorator and as a Google ADK `before_tool_callback`.
+- Optional pre-call cost cap (`cost_cap`): before a step runs, refuse it if spent + reserved + worst-case cost would go over the cap; exactly on the cap is allowed. The worst case is held until `settle()` records the actual cost. Unsettled or crashed steps keep the hold; settling twice changes nothing. Missing or unusable costs and unreadable spend state are refused. Cap refusals have their own codes and are logged as a system failure. State is locked across threads and processes and survives a restart. On GitHub `main` only, not in PyPI 0.1.0. The stop, allowlist and approval checks run before the spend lock is taken. The stop is read again right before a yes is recorded, with or without a cap, so a stop pulled during a pending approval is refused; a tiny window after that last check remains. Holds, settlements and releases are written to the evidence log with the reservation id and worst case, plus the actual amount or the release reason.
 
 ### 3. Blast radius scan
 Input: an MCP config (with an optional tools/list snapshot per server), OpenAI function specs, or a plain tool list exported from ADK or LangGraph. Output, per tool and per agent: effects (read, write, delete, send, spend, execute, external), reach (self, inside, outside), reversibility, cost tier, score out of 100, and which tools have no stop owner. Credential names are noted; values are never read. In-flight work and time to stop are marked "needs a drill".
 
 ### 4. Evidence
-JSON Lines log where each entry carries the hash of the one before. Payloads are stored as a hash, not in full. `stop-authority verify-log` points at the first changed or missing line.
+JSON Lines log where each entry carries the hash of the one before. Each append reads the last hash and writes the new line under one lock, held across threads and processes, so writers that share the log cannot break the chain. Payloads are stored as a hash, not in full. `stop-authority verify-log` points at the first changed or missing line.
 
 ## MVP scope (built now, on this box only)
 - Post-stop audit with IMAP, mbox and event-log adapters, report, watcher.
 - guard() with owner, allowlist, approval, kill switch, ADK callback.
 - Blast radius scan with markdown and JSON output.
 - Hash-chained log and verifier. CLI for all of it.
-- 46 tests, 95% line coverage (coverage last measured at 38 tests). No outside dependencies.
+- 154 tests, 95% line coverage (coverage last measured at 38 tests). No outside dependencies.
 
 ## Out of scope for now
 - Stripe, webhook and MCP proxy adapters (stubs only; v0.2).
