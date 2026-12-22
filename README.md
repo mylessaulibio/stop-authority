@@ -136,6 +136,9 @@ Limits:
 - If `<agent_id>.cost.json` is deleted, the total starts again from zero and every open hold is dropped. A missing file counts as no spending yet.
 - The cap is not stored in the state file. Instances that share one `state_dir` for the same `agent_id` must use the same `cost_cap`. A second instance with a higher cap can allow spending up to its own cap.
 - Parallel ADK tool calls that share one state overwrite the single `stop_authority_reservation_id` key. If a later callback settles whatever id is in that key, it can settle a different call's hold. Use the per-call key where `function_call_id` is available.
+- `guarded()` settles when the function returns. It cannot tell that work is still going in a thread, a `Future` from a pool, or a lazy result such as `map`, so the hold can be settled too early and real spend can pass the cap. For work that continues after the function returns, use `guard()` and call `settle()` when the work finishes.
+- The `TypeError` for a returned awaitable does not mean nothing ran. An `asyncio.Task` that has already been scheduled can keep running. Check before you retry. The hold stays at the worst case.
+- With no `cost_cap`, several processes writing without the lock (the read-only folder case above) can still break the log chain.
 - Tested on Linux with Python 3.13. The Windows lock path is written but has not been run on Windows.
 
 ## Blast radius scan
