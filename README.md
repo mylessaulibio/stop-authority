@@ -8,6 +8,8 @@
 
 You pressed STOP. Did it stop?
 
+Tested on Windows, macOS and Linux. [See the test runs](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml).
+
 ## Try it in 60 seconds
 
 ```bash
