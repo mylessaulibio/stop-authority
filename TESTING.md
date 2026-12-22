@@ -2,7 +2,7 @@
 
 Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branch` for coverage)
 
-**Last run, Dec 13, 2026, 9:03 PM ET:** 46 passed, 0 failed. No network calls in any test. No live Gmail test was run. One new test checks that `python -m stop_authority --help` runs and lists the commands. Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
+**Last run, Dec 21, 2026, 11:03 PM ET:** 91 passed, 0 failed. No network calls in any test. No live Gmail test was run. 45 new tests cover the pre-call cost cap (see section 1). Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
 
 | Module | Line + branch coverage |
 |---|---|
@@ -15,6 +15,7 @@ Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branc
 ## 1. Unit tests
 
 - **guard()**: needs a named owner; allowlist with default deny; approval fails closed on no approver, "no", a non-True answer and an approver crash; anyone can pull the stop, only the owner lifts it, the agent cannot lift its own stop; owner key; a corrupt kill-state file counts as stopped; a second process sees the stop; decorator and ADK callback refuse when stopped; no log means no action; payloads are hashed, not stored.
+- **Pre-call cost cap** (`tests/test_cost_cap.py`, 45 tests): no cap changes nothing; a bad cap is refused at setup; exactly on the cap is allowed and one step over is refused; held worst cases count against the cap; missing, negative, NaN, infinite, string and bool costs are refused; corrupt spend state is refused with a cap and ignored without one; cap refusals carry their own code and `system_failure: true`; a pulled stop refuses first; other refusals and a failed log write leave nothing held; a payload cannot raise the cap or supply the cost; settle frees the difference; no double settle or release; unknown ids change nothing; a bad actual cost keeps the hold; an unsettled step keeps its hold across a restart; an actual cost above the estimate is recorded and blocks later steps when over the cap; the decorator and ADK callback refuse without a worst-case cost when capped, settle after the call, and keep the hold when the tool crashes; 20 threads and 4 processes sharing `state_dir` cannot together pass a cap of 10 one-unit steps; a process that crashes before settling leaves its hold.
 - **Hash chain**: an edited line and a deleted line are both caught, with the line number.
 - **Scan**: read-only tools stay low; refunds and sends rate higher; unknown tools are treated as able to act; per-server stop owner; missing backup and missing tool snapshot are flagged; credential values never appear in the report.
 
@@ -67,7 +68,7 @@ Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branc
 
 ## 6. What is verified, and what is not
 
-**Verified by tests:** fail-closed guard paths; owner-only lift; hash chain edit and delete detection; leak detection from IMAP (faked), mbox and CSV/JSON fixtures, including the 100-after-the-stop case; the honesty rules above; CLI behavior.
+**Verified by tests:** fail-closed guard paths; owner-only lift; hash chain edit and delete detection; leak detection from IMAP (faked), mbox and CSV/JSON fixtures, including the 100-after-the-stop case; the honesty rules above; CLI behavior; the pre-call cost cap, including thread and process concurrency.
 
 **Not verified yet:**
 - A live Gmail account over real IMAP (only a faithful fake). Needs Myles's yes and his own app password.
@@ -75,4 +76,5 @@ Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branc
 - Stripe, webhook and MCP proxy adapters (stubs only).
 - The scan on real-world MCP servers' tools/list output beyond the samples.
 - Python versions other than 3.13.
+- The cost cap lock on Windows (the `msvcrt` path is written but was not run on Windows) and on macOS.
 - Any independent security review.

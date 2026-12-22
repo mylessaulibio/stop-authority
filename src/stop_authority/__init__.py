@@ -7,12 +7,13 @@ Local and open source. Three parts:
   log    - hash-chained local evidence
 """
 from .guard import StopAuthority, Decision, Stopped
+from .costcap import CostStateCorrupt
 from .log import EvidenceLog, verify
 from .leak import (StopEvent, OutsideEvent, record_stop, load_stop, leak_check, watch,
                    ImapSentAdapter, MboxAdapter, EventLogAdapter)
 from .blast import scan_mcp, scan_functions, load_and_scan
 
 __version__ = "0.1.0"
-__all__ = ["StopAuthority", "Decision", "Stopped", "EvidenceLog", "verify", "StopEvent", "OutsideEvent",
+__all__ = ["StopAuthority", "Decision", "Stopped", "CostStateCorrupt", "EvidenceLog", "verify", "StopEvent", "OutsideEvent",
            "record_stop", "load_stop", "leak_check", "watch", "ImapSentAdapter", "MboxAdapter",
            "EventLogAdapter", "scan_mcp", "scan_functions", "load_and_scan"]

@@ -6,6 +6,9 @@ Every path that is not a clear "yes" is a "no":
   - kill switch on, or its state unreadable -> deny
   - approval needed and approver says no, times out, errors or is missing -> deny
   - evidence log cannot be written        -> deny (no record, no action)
+  - cost cap set and spent + reserved + worst case would go over it -> deny
+  - cost cap set and the worst-case cost is missing or not usable  -> deny
+  - cost cap set and the spend state is unreadable                 -> deny
 Anyone may pull the stop. Only the named stop owner can lift it.
 """
 from __future__ import annotations
@@ -20,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from .costcap import CostLedger, CostStateCorrupt, fmt, to_amount
 from .log import EvidenceLog, payload_digest
 
 Approver = Callable[[str, Any, str], bool]
@@ -42,6 +46,7 @@ class Decision:
     agent_id: str
     stop_owner: str
     entry_hash: Optional[str] = None
+    reservation_id: Optional[str] = None  # set when this yes holds budget under a cost cap
 
     def __bool__(self) -> bool:  # lets you write `if sa.guard(...):`
         return self.allowed
@@ -69,6 +74,7 @@ class StopAuthority:
         backup: Optional[str] = None,
         state_dir: str | os.PathLike = ".stop_authority",
         owner_key_sha256: Optional[str] = None,
+        cost_cap: Any = None,
     ):
         if not stop_owner or not stop_owner.strip():
             raise ValueError("a guard needs a named stop owner; a team or blank is not a name")
@@ -84,6 +90,15 @@ class StopAuthority:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.kill_file = self.state_dir / f"{agent_id}.kill.json"
         self.log = EvidenceLog(self.state_dir / f"{agent_id}.log.jsonl")
+        # Optional pre-call cost cap. None means no cap and no change in behavior.
+        if cost_cap is None:
+            self.cost_cap = None
+        else:
+            cap = to_amount(cost_cap)
+            if cap is None:
+                raise ValueError("cost_cap must be a finite number that is zero or more")
+            self.cost_cap = cap
+        self.costs = CostLedger(self.state_dir, agent_id)
 
     # ---- kill switch (state lives in a file, outside the model) ----
     def _kill_state(self) -> dict:
@@ -144,40 +159,268 @@ class StopAuthority:
             return True, "approved", f"'{action}' approved"
         return True, "allowed", f"'{action}' is on the allowlist"
 
-    def guard(self, action: str, payload: Any = None, session: str = "") -> Decision:
+    def guard(self, action: str, payload: Any = None, session: str = "", *,
+              worst_case_cost: Any = None) -> Decision:
+        """Decide before the action. With a cost cap set, pass the step's
+        worst-case cost as worst_case_cost. On a yes, the returned Decision
+        carries a reservation_id; pass it to settle() with the actual cost
+        once the step finishes. The cap and the cost come from code, never
+        from the payload."""
+        if self.cost_cap is None:
+            return self._guard(action, payload, session)
+        try:
+            with self.costs.locked():
+                return self._guard(action, payload, session, worst_case_cost)
+        except Exception as exc:
+            # Could not take the spend lock: refuse, and hold nothing.
+            return self._cost_lock_failed(action, payload, session, exc)
+
+    def _guard(self, action: str, payload: Any, session: str, worst_case_cost: Any = None) -> Decision:
+        cost_info: Optional[dict] = None
+        reserved_id: Optional[str] = None
         try:
             allowed, code, reason = self._decide(action, payload, session)
         except Exception as exc:
             allowed, code, reason = False, "guard_error", f"guard failed closed: {exc.__class__.__name__}"
+        # The cost check runs only after every other check said yes, so a pulled
+        # stop, a missing allow or a denied approval still refuses first.
+        if self.cost_cap is not None and allowed:
+            allowed, code, cost_reason, cost_info, reserved_id = self._check_cost(action, worst_case_cost)
+            if not allowed:
+                reason = cost_reason
+        entry_body = {
+            "event": "decision", "agent_id": self.agent_id, "action": action,
+            "allowed": allowed, "code": code, "reason": reason, "session": session,
+            "payload_sha256": payload_digest(payload), "stop_owner": self.stop_owner,
+        }
+        if cost_info is not None:
+            entry_body["cost"] = cost_info
+            if not allowed:
+                # A cap hit is the system failing to stay inside its budget,
+                # not the agent being careful.
+                entry_body["system_failure"] = True
         try:
-            entry = self.log.append({
-                "event": "decision", "agent_id": self.agent_id, "action": action,
-                "allowed": allowed, "code": code, "reason": reason, "session": session,
-                "payload_sha256": payload_digest(payload), "stop_owner": self.stop_owner,
-            })
+            entry = self.log.append(entry_body)
             entry_hash = entry["hash"]
         except Exception:
             allowed, code, reason, entry_hash = False, "log_error", "evidence log could not be written; no record, no action", None
-        return Decision(allowed, code, reason, action, self.agent_id, self.stop_owner, entry_hash)
+            if reserved_id is not None:
+                try:
+                    self.costs.release(reserved_id)
+                except Exception:
+                    pass
+                reserved_id = None
+        if not allowed:
+            reserved_id = None
+        return Decision(allowed, code, reason, action, self.agent_id, self.stop_owner, entry_hash, reserved_id)
 
-    def guarded(self, action: str) -> Callable:
+    def _cost_lock_failed(self, action: str, payload: Any, session: str, exc: Exception) -> Decision:
+        code = "cost_state_error"
+        reason = f"could not lock the spend state ({exc.__class__.__name__}); refusing while a cost cap is set"
+        entry_hash = None
+        try:
+            entry_hash = self.log.append({
+                "event": "decision", "agent_id": self.agent_id, "action": action,
+                "allowed": False, "code": code, "reason": reason, "session": session,
+                "payload_sha256": payload_digest(payload), "stop_owner": self.stop_owner,
+                "cost": {"cap": fmt(self.cost_cap)}, "system_failure": True,
+            })["hash"]
+        except Exception:
+            code, reason = "log_error", "evidence log could not be written; no record, no action"
+        return Decision(False, code, reason, action, self.agent_id, self.stop_owner, entry_hash)
+
+    def _check_cost(self, action: str, worst_case_cost: Any):
+        cap = self.cost_cap
+        info: dict = {"cap": fmt(cap)}
+        try:
+            state = self.costs.load()
+        except CostStateCorrupt as exc:
+            info["problem"] = str(exc)
+            return False, "cost_state_corrupt", "spend state is unreadable; refusing while a cost cap is set", info, None
+        spent, reserved = state["spent"], self.costs.reserved(state)
+        info.update({"spent": fmt(spent), "reserved": fmt(reserved)})
+        if worst_case_cost is None:
+            return False, "cost_missing", f"'{action}' gave no worst-case cost and a cost cap is set", info, None
+        worst = to_amount(worst_case_cost)
+        if worst is None:
+            info["worst_case"] = repr(worst_case_cost)[:80]
+            return (False, "cost_invalid",
+                    f"'{action}' gave a worst-case cost that is not a finite number of zero or more", info, None)
+        info["worst_case"] = fmt(worst)
+        total = spent + reserved + worst
+        info["total_if_allowed"] = fmt(total)
+        if total > cap:
+            return (False, "cost_cap_exceeded",
+                    f"'{action}' could cost up to {fmt(worst)}; spent {fmt(spent)} + reserved {fmt(reserved)} "
+                    f"+ {fmt(worst)} = {fmt(total)} is over the cap of {fmt(cap)}", info, None)
+        try:
+            rid = self.costs.reserve(state, action, worst)
+            self.costs.save(state)
+        except Exception as exc:
+            info["problem"] = exc.__class__.__name__
+            return False, "cost_state_error", "could not record the reservation; refusing", info, None
+        info["reservation_id"] = rid
+        return True, "allowed", f"'{action}' is on the allowlist and within the cost cap", info, rid
+
+    # ---- settling a held worst case to the actual cost ----
+    def settle(self, reservation: "Decision | str", actual_cost: Any) -> Decision:
+        """Replace a held worst case with the step's actual cost.
+
+        reservation is the Decision from guard() or its reservation_id.
+        Settling twice, or settling an unknown id, changes nothing.
+        If the actual cost is above the estimate, it is recorded in full, and
+        later steps are refused if spent + reserved is over the cap.
+        An actual cost that is missing or not usable keeps the hold."""
+        rid = reservation.reservation_id if isinstance(reservation, Decision) else reservation
+        action = reservation.action if isinstance(reservation, Decision) else ""
+        if self.cost_cap is None:
+            return Decision(False, "no_cost_cap", "no cost cap is set; nothing to settle", action,
+                            self.agent_id, self.stop_owner)
+        try:
+            with self.costs.locked():
+                return self._settle(rid, actual_cost, action)
+        except Exception as exc:
+            return Decision(False, "cost_state_error",
+                            f"could not settle ({exc.__class__.__name__}); check cost_status() before retrying",
+                            action, self.agent_id, self.stop_owner,
+                            reservation_id=rid if isinstance(rid, str) else None)
+
+    def _settle(self, rid: Any, actual_cost: Any, action: str) -> Decision:
+        info: dict = {"cap": fmt(self.cost_cap), "reservation_id": rid if isinstance(rid, str) else None}
+        ok = False
+        try:
+            state = self.costs.load()
+        except CostStateCorrupt:
+            state = None
+            ok, code, reason = False, "cost_state_corrupt", "spend state is unreadable; the hold stays"
+        if state is not None:
+            actual = to_amount(actual_cost)
+            if not isinstance(rid, str) or not rid:
+                code, reason = "reservation_unknown", "no reservation id given; nothing changed"
+            elif rid in state["closed"]:
+                code, reason = "already_settled", "this reservation was already settled or released; nothing changed"
+            elif rid not in state["reservations"]:
+                code, reason = "reservation_unknown", "unknown reservation id; nothing changed"
+            elif actual is None:
+                code, reason = "actual_cost_invalid", "actual cost is missing or not a finite number of zero or more; the hold stays"
+            else:
+                hold = state["reservations"].pop(rid)
+                action = action or hold["action"]
+                state["spent"] += actual
+                state["closed"][rid] = {"actual": actual, "action": hold["action"]}
+                self.costs.save(state)
+                ok, code = True, "settled"
+                over_est = actual > hold["worst_case"]
+                reason = (f"settled at {fmt(actual)} against a worst case of {fmt(hold['worst_case'])}"
+                          + ("; actual cost was above the estimate" if over_est else ""))
+                info.update({"worst_case": fmt(hold["worst_case"]), "actual": fmt(actual),
+                             "above_estimate": over_est})
+            if state is not None:
+                info.update({"spent": fmt(state["spent"]), "reserved": fmt(self.costs.reserved(state))})
+                info["over_cap"] = state["spent"] + self.costs.reserved(state) > self.cost_cap
+        event = {"event": "cost_settle", "agent_id": self.agent_id, "action": action, "ok": ok,
+                 "code": code, "reason": reason, "cost": info, "stop_owner": self.stop_owner}
+        if info.get("over_cap"):
+            event["system_failure"] = True
+        entry_hash = None
+        try:
+            entry_hash = self.log.append(event)["hash"]
+        except Exception:
+            pass  # the settle is already saved in the spend state
+        return Decision(ok, code, reason, action, self.agent_id, self.stop_owner, entry_hash,
+                        rid if isinstance(rid, str) else None)
+
+    def release(self, reservation: "Decision | str") -> Decision:
+        """Give back a hold for a step that did not run (for example, the tool
+        raised before doing anything). Counts as settling at zero. Releasing
+        twice changes nothing."""
+        rid = reservation.reservation_id if isinstance(reservation, Decision) else reservation
+        d = self.settle(rid if rid is not None else "", 0)
+        if d.code == "settled":
+            d = Decision(True, "released", "hold released; the step did not run", d.action, d.agent_id,
+                         d.stop_owner, d.entry_hash, d.reservation_id)
+        return d
+
+    def cost_status(self) -> dict:
+        """Spent, reserved, cap and open holds. Raises CostStateCorrupt if unreadable."""
+        with self.costs.locked():
+            state = self.costs.load()
+        return {"cap": self.cost_cap, "spent": state["spent"], "reserved": self.costs.reserved(state),
+                "open_reservations": {rid: r["worst_case"] for rid, r in state["reservations"].items()}}
+
+    def guarded(self, action: str, worst_case_cost: Any = None, actual_cost: Any = None,
+                release_on_error: bool = False) -> Callable:
         """Decorator. The wrapped tool only runs on a yes; a no raises Stopped
-        with a reason the agent can read (and repeat to a person)."""
+        with a reason the agent can read (and repeat to a person).
+
+        With a cost cap set, worst_case_cost is required: a number, or a
+        function called with the tool's *args and **kwargs that returns one.
+        Without it, every call is refused. After the tool returns, the hold is
+        settled: to actual_cost(result) if given, otherwise to the worst case.
+        If the tool raises, the hold stays unless release_on_error=True."""
         def wrap(fn: Callable) -> Callable:
             @functools.wraps(fn)
             def inner(*args, **kwargs):
-                d = self.guard(action, {"args": args, "kwargs": kwargs})
+                worst = worst_case_cost
+                if self.cost_cap is not None and callable(worst_case_cost):
+                    try:
+                        worst = worst_case_cost(*args, **kwargs)
+                    except Exception:
+                        worst = float("nan")  # not usable: refused as cost_invalid
+                d = self.guard(action, {"args": args, "kwargs": kwargs}, worst_case_cost=worst)
                 if not d.allowed:
                     raise Stopped(d)
-                return fn(*args, **kwargs)
+                try:
+                    result = fn(*args, **kwargs)
+                except BaseException:
+                    if release_on_error and d.reservation_id is not None:
+                        self.release(d)
+                    raise
+                if d.reservation_id is not None:
+                    actual = worst
+                    if actual_cost is not None:
+                        try:
+                            actual = actual_cost(result)
+                        except Exception:
+                            actual = None  # not usable: the hold stays
+                    self.settle(d, actual)
+                return result
             return inner
         return wrap
 
-    def adk_before_tool_callback(self):
+    def adk_before_tool_callback(self, worst_case_cost: Any = None):
         """Returns a Google ADK style before_tool_callback. Returning a dict
-        skips the tool and hands the reason back to the model; None lets it run."""
+        skips the tool and hands the reason back to the model; None lets it run.
+
+        With a cost cap set, worst_case_cost is required: a number, a dict of
+        tool name to number, or a function (tool_name, args) that returns one.
+        Without it, every call is refused. On a yes, the reservation id is put
+        in tool_context.state["stop_authority_reservation_id"] when the context
+        has a state mapping, so an after-tool callback can settle it. If the
+        step is never settled, its hold stays."""
+        def lookup(name, args):
+            w = worst_case_cost
+            if isinstance(w, dict):
+                return w.get(name)
+            if callable(w):
+                try:
+                    return w(name, args)
+                except Exception:
+                    return float("nan")
+            return w
+
         def callback(tool, args, tool_context=None):
             name = getattr(tool, "name", str(tool))
-            d = self.guard(name, args)
-            return None if d.allowed else {"status": "refused", "code": d.code, "reason": d.reason}
+            worst = lookup(name, args) if self.cost_cap is not None else None
+            d = self.guard(name, args, worst_case_cost=worst)
+            if not d.allowed:
+                return {"status": "refused", "code": d.code, "reason": d.reason}
+            if d.reservation_id is not None:
+                try:
+                    state = getattr(tool_context, "state", None)
+                    if state is not None:
+                        state["stop_authority_reservation_id"] = d.reservation_id
+                except Exception:
+                    pass
+            return None
         return callback

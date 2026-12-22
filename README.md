@@ -67,6 +67,66 @@ sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull i
 sa.lift(by="Jordan Lee")                                       # only the owner can lift it
 ```
 
+## Pre-call cost cap
+
+Optional. Set `cost_cap` and the guard prices the worst case of a step before the step runs. If spent + reserved + worst case would go over the cap, the step is refused before it acts. A check that runs after the call can only report money that is already gone.
+
+This is on GitHub `main`. It is not in the PyPI 0.1.0 release, so `pip install stop-authority` does not include it yet. To get it, install from GitHub:
+
+```bash
+pip install git+https://github.com/mylessaulibio/stop-authority.git
+```
+
+```python
+from decimal import Decimal
+from stop_authority import StopAuthority
+
+sa = StopAuthority("billing-bot", "Owner", allow=["charge_card"], cost_cap=Decimal("1.00"))
+
+worst = Decimal("0.40") * Decimal("1.03")  # priced by your code, before the call
+d = sa.guard("charge_card", {"amount": "0.40"}, worst_case_cost=worst)
+if d.allowed:
+    charged = run_the_charge()               # your step
+    sa.settle(d, charged)                   # the hold is replaced by the actual cost
+else:
+    print(d.code, d.reason)                 # for example cost_cap_exceeded
+```
+
+Output from `python examples/cost_cap.py`, three charges of 0.40 with a worst case of 3% on top, under a cap of 1.00:
+
+```
+ran: worst case 0.4120 actual 0.4080
+ran: worst case 0.4120 actual 0.4080
+refused: cost_cap_exceeded - 'charge_card' could cost up to 0.4120; spent 0.8160 + reserved 0 + 0.4120 = 1.2280 is over the cap of 1.00
+spent 0.8160 reserved 0 cap 1.00
+```
+
+How it works:
+
+- With no `cost_cap`, nothing changes.
+- A step that ends exactly on the cap is allowed.
+- The worst case is held until you call `settle(decision, actual_cost)`. A step that never settles, or crashes, keeps its hold. `release(decision)` gives back a hold for a step that did not run. Settling or releasing twice changes nothing.
+- If the actual cost is above the estimate, the full actual cost is recorded, and later steps are refused if the total is over the cap.
+- With a cap set, a missing, negative, NaN or infinite worst-case cost is refused, and so is spend state that cannot be read. Costs must be numbers (`int`, `float` or `Decimal`); `Decimal` avoids float rounding.
+- A pulled stop, a missing allow or a denied approval still refuses first. Any other refusal, or a failed log write, leaves nothing held.
+- Cap refusals have their own codes: `cost_cap_exceeded`, `cost_missing`, `cost_invalid`, `cost_state_corrupt` and `cost_state_error`. Each is logged with `"system_failure": true`, because hitting the cap is the system failing to stay in budget, not the agent being careful.
+- The cap and the worst-case cost come from your code. Values in the payload cannot raise the cap.
+- Spend state is `<agent_id>.cost.json` in `state_dir`, guarded by a lock file, so threads and processes that share `state_dir` share one budget, and it survives a restart.
+
+`@sa.guarded("charge_card", worst_case_cost=...)` takes a number or a function of the tool's arguments. With a cap set and no worst-case cost, every call is refused. After the tool returns it settles to `actual_cost(result)` if you give one, otherwise to the worst case. If the tool raises, the hold stays unless `release_on_error=True`.
+
+`sa.adk_before_tool_callback(worst_case_cost=...)` takes a number, a dict of tool name to number, or a function `(tool_name, args)`. With a cap set and no worst-case cost, every call is refused. On a yes, the reservation id is placed in `tool_context.state["stop_authority_reservation_id"]` when the context has a state mapping, so a later callback can settle it.
+
+Limits:
+
+- The guard trusts the worst-case cost your code gives it. If that estimate is too low, one step can go over the cap. The overrun is recorded and later steps are blocked.
+- Only steps that go through this guard are counted. Spending through another path is not seen.
+- A hold from a crashed step stays until someone settles or releases it. There is no automatic timeout.
+- Settled reservation ids are kept in the state file so a second settle cannot release anything, so the file grows with the number of settled steps.
+- The lock works across processes on one machine. It is not meant for `state_dir` on a network file share.
+- Anyone who can write to `state_dir` can edit the spend state. The evidence log is hash-chained; the spend state file is not.
+- Tested on Linux with Python 3.13. The Windows lock path is written but has not been run on Windows.
+
 ## Blast radius scan
 
 ```bash
