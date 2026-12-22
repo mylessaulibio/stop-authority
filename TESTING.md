@@ -2,7 +2,9 @@
 
 Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branch` for coverage)
 
-**Last run, Dec 21, 2026, 11:21 PM ET:** 154 passed, 0 failed, on each of three runs in a row. No network calls in any test. No live Gmail test was run. 108 tests cover the pre-call cost cap and the review fixes to the evidence log and the stop check (see section 1). Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
+**Release 0.2.0 check, Dec 22, 2026, about 12:05 to 12:25 AM ET:** the built 0.2.0 wheel and the sdist were installed in clean environments, and the suite was run against the installed package, from a copy of `tests`, `examples` and `reports` with no `src` folder beside it. Linux: 154 passed, 0 failed on Python 3.10, 3.11, 3.12 and 3.13, for both the wheel and the sdist. On 3.13 the wheel suite passed 5 runs in a row and the sdist suite 3 runs in a row. macOS (GitHub Actions macos-latest, arm64, Python 3.13): 154 passed, 0 failed, against the installed wheel and in the checkout (three runs). Windows (GitHub Actions windows-latest, Python 3.13 and 3.10): 150 passed, 1 failed, 3 skipped. The failure is `test_hold_survives_a_process_killed_between_hold_and_settle`, which calls `signal.SIGKILL`; Windows Python has no `SIGKILL`, so the test itself cannot run there. The same check with `proc.kill()` (TerminateProcess on Windows) passed on 3.13 and 3.10: the hold stayed reserved and the next step was refused as `cost_cap_exceeded`. The 3 skipped tests need POSIX file permissions. Windows has no system time zone database, so the leak-check report tests need the `tzdata` package there; with `tzdata` installed they passed. Concurrent log writers (4 processes) kept the chain intact with every line, without and with a cost cap, on Linux 3.10 to 3.13, macOS 3.13 and Windows 3.13 and 3.10.
+
+**Earlier run, Dec 21, 2026, 11:21 PM ET:** 154 passed, 0 failed, on each of three runs in a row. No network calls in any test. No live Gmail test was run. 108 tests cover the pre-call cost cap and the review fixes to the evidence log and the stop check (see section 1). Coverage was last measured on Nov 29, 2026 at 95% of lines, 94% with branches (693 statements, 200 branches).
 
 | Module | Line + branch coverage |
 |---|---|
@@ -75,7 +77,7 @@ Run: `PYTHONPATH=src .venv/bin/pytest -q` (add `--cov=stop_authority --cov-branc
 - Other mail providers, Outlook folder names, very large mailboxes (speed).
 - Stripe, webhook and MCP proxy adapters (stubs only).
 - The scan on real-world MCP servers' tools/list output beyond the samples.
-- Python versions other than 3.13.
-- The cost cap lock and the evidence log lock on Windows (the `msvcrt` path is written but was not run on Windows) and on macOS.
+- On Windows: the read-only folder and read-only lock file cases (those 3 tests need POSIX permissions), and a process killed with `SIGKILL` (checked instead with `proc.kill()`).
+- leak-check reports on Windows without the `tzdata` package.
 - A stop pulled in the tiny window after the last stop check, before the step acts. That call cannot see it.
 - Any independent security review.
