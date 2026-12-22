@@ -88,9 +88,25 @@ def file_lock(lock_path: str | os.PathLike, what: str = "the lock file", create_
             except FileNotFoundError:
                 raise
         try:
-            if os.name == "nt" and os.fstat(fh.fileno()).st_size == 0:  # pragma: no cover
-                fh.write(b"\0")
-                fh.flush()
+            if os.name == "nt":  # pragma: no cover
+                # The first writer puts one byte in a new, empty lock file so
+                # that byte 0 can be locked. If another process already holds
+                # that lock, writing that byte raises PermissionError. That
+                # error used to escape before lock_file(), whose retry loop
+                # did not cover it. Wait and try again instead, as lock_file()
+                # does. Once the other process has written the byte, the size
+                # is no longer 0 and nothing is written here.
+                # os.write goes straight to the OS, so a failed write leaves
+                # nothing in the Python buffer of fh to be written later by
+                # seek(), unlock or close().
+                deadline = time.monotonic() + LOCK_TIMEOUT_S
+                while os.fstat(fh.fileno()).st_size == 0:
+                    try:
+                        os.write(fh.fileno(), b"\0")
+                    except PermissionError:
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.005)
             lock_file(fh, what)
             depth[key] = 1
             _held.depth = depth

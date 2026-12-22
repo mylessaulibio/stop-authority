@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stop-authority"
-version = "0.2.1"
+version = "0.2.2"
 description = "Who can stop your AI agent, and did it actually stop? Post-stop audit, fail-closed guard, blast radius scan."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
