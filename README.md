@@ -4,6 +4,7 @@
 [![License: MIT](https://img.shields.io/pypi/l/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/blob/main/LICENSE)
 [![Python versions](https://img.shields.io/pypi/pyversions/stop-authority.svg)](https://pypi.org/project/stop-authority/)
 [![GitHub release](https://img.shields.io/github/v/release/mylessaulibio/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/releases)
+[![Platform tests](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml/badge.svg?branch=main)](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml)
 
 You pressed STOP. Did it stop?
 
@@ -142,6 +143,7 @@ Limits:
 - The `TypeError` for a returned awaitable does not mean nothing ran. An `asyncio.Task` that has already been scheduled can keep running. Check before you retry. The hold stays at the worst case.
 - With no `cost_cap`, several processes writing without the lock (the read-only folder case above) can still break the log chain.
 - Tested for 0.2.1 on Linux with Python 3.10 to 3.13, on macOS with Python 3.13, and on Windows with Python 3.10 and 3.13. On Windows, the read-only folder cases were not tested.
+- Last tested on Dec 22, 2026, on `main`, which has the same package code as the published 0.2.1: Ubuntu 26.04 Linux with Python 3.10.22 and 3.13.18, macOS 26.7.3 (arm64) with Python 3.10.11 and 3.13.17, and Windows Server 2025 with Python 3.10.11 and 3.13.17. Linux and macOS: 154 passed, 0 failed, 0 skipped. Windows: 151 passed, 0 failed, 3 skipped, because 3 tests need POSIX file permissions. In one of four Windows runs on Python 3.10, `test_processes_writing_the_log_without_a_cap_keep_the_chain` failed with 99 of 100 log entries from 4 processes; the cause is not yet known. These tests are scheduled to run weekly on Mondays. See the [workflow runs](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml).
 
 ## Blast radius scan
 

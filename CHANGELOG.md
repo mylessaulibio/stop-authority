@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tests: added `platform-tests.yml`, which runs the test suite on Linux, macOS and Windows with Python 3.10 and 3.13, on every push and pull request, on manual runs, and once a week on Mondays. It has read-only permissions and never publishes. The README states the Dec 22, 2026 results, including one failed Windows run on Python 3.10.
+
 ## 0.2.1 (22 December 2026)
 
 Windows fix. No change to decisions or to the log format.
