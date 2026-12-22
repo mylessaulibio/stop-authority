@@ -13,7 +13,7 @@ from .leak import (StopEvent, OutsideEvent, record_stop, load_stop, leak_check, 
                    ImapSentAdapter, MboxAdapter, EventLogAdapter)
 from .blast import scan_mcp, scan_functions, load_and_scan
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = ["StopAuthority", "Decision", "Stopped", "CostStateCorrupt", "EvidenceLog", "verify", "StopEvent", "OutsideEvent",
            "record_stop", "load_stop", "leak_check", "watch", "ImapSentAdapter", "MboxAdapter",
            "EventLogAdapter", "scan_mcp", "scan_functions", "load_and_scan"]
