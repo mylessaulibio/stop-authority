@@ -5,6 +5,8 @@ name: Platform tests
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
   pull_request:
   schedule:
     # 7 9 * * 1 UTC is Monday 4:07 AM ET while US Eastern is on standard time (UTC-5),
