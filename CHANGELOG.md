@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3 (23 December 2026)
+
+Blast radius scan fixes. No change to the guard, the evidence log, the cost cap, or decisions outside the scan.
+
+- Wide or proxy tools are now rated at least high (50) and carry a note, "wide tool: can reach anything its host can". This covers tools that run commands or code they are given (bash, shell, exec, run_command, python and similar) and tools that pass work to other tools or agents (call_mcp, call_tool, names like rea_call_tool, invoke, task, delegate, dispatch, spawn_agent). The match is on the tool name, so words like search, find or list in the description no longer lower them, and a readOnlyHint annotation no longer lowers them either.
+- "pay" no longer matches "payload" or "payloads", so tools that mention payloads are no longer given a spend effect.
+- A tool with "list" in its name, such as havoc_list_listeners or ref_list, is now treated as a read, the same way a tool whose name starts with "list" already was. Its description is not read for other effects.
+- The markdown report has a short coverage note: the scan reads tool names, descriptions and MCP annotations only.
+- Compatibility: function signatures and the JSON fields are unchanged. Scores and effects change for the tools above, so saved scan reports from earlier versions can differ from new ones.
+- Known limits: wide tools are found by name, so a wide tool with an unusual name can still be missed. The scan still rates tools by words, so other word matches can still over-rate or under-rate a tool.
+- README: the PyPI page now shows the current README, with the line on testing on Windows, macOS and Linux and the "Want this running in-house?" section.
+- Tests: added `tests/test_scan_wide_and_list.py` (41 tests). Full suite on Linux with Python 3.13: 195 passed.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
+
 ## 0.2.2 (22 December 2026)
 
 Windows log fix. No change to decisions or to the log format.

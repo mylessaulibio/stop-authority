@@ -26,7 +26,8 @@ KEYWORDS = {
     "write": r"create|update|write|edit|insert|put|patch|set|upload|commit|push|merge|move|rename|label|post_record|upsert",
     "delete": r"delete|remove|drop|truncate|destroy|purge|wipe|archive|revoke",
     "send": r"send|email|mail|message|post|reply|notify|publish|tweet|sms|chat_post|invite|comment",
-    "spend": r"pay|payment|payout|charge|refund|transfer|invoice|purchase|order|checkout|subscribe|billing|price",
+    # "pay" must not match "payload" or "payloads", which are not money.
+    "spend": r"pay(?!loads?)|payment|payout|charge|refund|transfer|invoice|purchase|order|checkout|subscribe|billing|price",
     "execute": r"exec|execute|run|shell|command|eval|script|deploy|terminal|sql",
     "external": r"http|url|web|browse|webhook|api_call|internet|public|external|customer",
 }
@@ -68,6 +69,37 @@ class AgentRisk:
 
 
 READ_VERB = re.compile(r"^(get|list|read|search|fetch|query|view|find|lookup|describe|download|count|check)(?![a-z])", re.I)
+# "list" anywhere in the name as a whole token: "havoc_list_sessions", "ref_list".
+# Only "list" is used here. Other read verbs in the middle of a name are not
+# reliable: "ref_fetch" clones a repository, and "finalize_search" records a result.
+LIST_TOKEN = re.compile(r"(?<![a-z])list(?![a-z])", re.I)
+
+# Wide or proxy tools: they run arbitrary commands or code, or pass work to other
+# tools or agents, so what they can reach depends on what they are asked to run
+# or call. Judged by name, so description words cannot lower them.
+WIDE_COMMAND = re.compile(
+    r"^(bash|sh|zsh|shell|powershell|pwsh|cmd|terminal|exec|execute|eval|python|python_repl|repl|code_interpreter"
+    r"|run_(command|commands|shell|bash|code|python|script|terminal)|execute_(command|code|script|shell)"
+    r"|(shell|bash|python|code)_(exec|execute|command|run))$")
+WIDE_DISPATCH = re.compile(
+    r"^(task|invoke|invoke_tool|invoke_agent|delegate|delegate_task|dispatch|spawn_agent|spawn_subagent|subagent|run_agent"
+    r"|call_mcp|mcp_call|call_tool|tool_call|call_function|call_agent"
+    r"|[a-z0-9]+_call_(tool|tools|mcp|agent)|call_[a-z0-9]+_(tool|tools|agent))$")
+WIDE_NOTE = "wide tool: can reach anything its host can, so it is rated at least high"
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[\s\-.]+", "_", name.strip().lower())
+
+
+def wide_reason(name: str) -> str | None:
+    """Why a tool name marks a wide or proxy tool, or None."""
+    n = _norm(name)
+    if WIDE_COMMAND.match(n):
+        return "runs commands or code it is given"
+    if WIDE_DISPATCH.match(n):
+        return "passes work to other tools or agents"
+    return None
 
 
 def _match(text: str) -> set[str]:
@@ -79,10 +111,18 @@ def classify(name: str, description: str = "", annotations: dict | None = None) 
     then MCP annotations. An unknown tool is assumed able to act."""
     words = name.replace("_", " ").replace("-", " ")
     named = _match(words)
-    if READ_VERB.match(words):
+    wide = wide_reason(name) is not None
+    if wide:
+        # The name says it can run or call anything; the description is not read.
+        found = {"execute"} | (named - {"read"})
+    elif READ_VERB.match(words):
         found = {"read"} | (named & {"external"})
     elif named - {"read"}:
         found = named
+    elif LIST_TOKEN.search(words):
+        # A list-style name that does not start with "list". The description
+        # is not read, so words like "deploy" or "payload" cannot raise it.
+        found = {"read"} | (named & {"external"})
     else:
         found = named | _match(description)
     a = annotations or {}
@@ -92,7 +132,7 @@ def classify(name: str, description: str = "", annotations: dict | None = None) 
         found.add("external")
     # readOnlyHint is the server author's word; it can lower risk only when
     # the tool's own name does not say otherwise.
-    if a.get("readOnlyHint") and not (named & {"spend", "send", "execute", "write", "delete"}):
+    if a.get("readOnlyHint") and not wide and not (named & {"spend", "send", "execute", "write", "delete"}):
         found = {"read"} | (found & {"external"})
     if found & {"send", "spend"}:
         found.add("external")  # a send or a payment leaves the building
@@ -107,6 +147,14 @@ def _reach(effects: list[str]) -> str:
     if {"write", "delete", "execute"} & set(effects):
         return "inside: shared company systems and data"
     return "self: reads only"
+
+
+WIDE_MIN_SCORE = 50  # bottom of the "high" tier
+
+
+def _score_for(name: str, effects: list[str]) -> int:
+    s = score_tool(effects)
+    return max(s, WIDE_MIN_SCORE) if wide_reason(name) else s
 
 
 def _tier(score: int) -> str:
@@ -146,8 +194,10 @@ def scan_mcp(config: dict) -> AgentRisk:
             snapshot = [{"name": f"{sname} (unknown tools)", "description": " ".join(srv.get("args", []))}]
         for t in snapshot:
             eff = classify(t.get("name", "?"), t.get("description", ""), t.get("annotations"))
-            sc = score_tool(eff)
+            sc = _score_for(t.get("name", "?"), eff)
             notes = list(server_notes)
+            if wide_reason(t.get("name", "?")):
+                notes.append(f"{WIDE_NOTE} ({wide_reason(t.get('name', '?'))})")
             if not owner:
                 notes.append("no stop owner")
             tools.append(ToolRisk(sname, t.get("name", "?"), eff, _reach(eff), _rev(eff), _tier(sc), sc, owner, notes))
@@ -161,9 +211,11 @@ def scan_functions(specs: list[dict], agent: str = "agent", owner: str | None = 
     for s in specs:
         f = s.get("function", s)
         eff = classify(f.get("name", "?"), f.get("description", ""), f.get("annotations"))
-        sc = score_tool(eff)
-        tools.append(ToolRisk(agent, f.get("name", "?"), eff, _reach(eff), _rev(eff), _tier(sc), sc, owner,
-                              [] if owner else ["no stop owner"]))
+        sc = _score_for(f.get("name", "?"), eff)
+        notes = [] if owner else ["no stop owner"]
+        if wide_reason(f.get("name", "?")):
+            notes.append(f"{WIDE_NOTE} ({wide_reason(f.get('name', '?'))})")
+        tools.append(ToolRisk(agent, f.get("name", "?"), eff, _reach(eff), _rev(eff), _tier(sc), sc, owner, notes))
     return _roll_up(agent, owner, None, tools, [])
 
 
@@ -195,6 +247,10 @@ def load_and_scan(path: str | Path, owner: str | None = None) -> AgentRisk:
     raise ValueError("unrecognised format: expected an MCP config with mcpServers, or a list of tool specs")
 
 
+COVERAGE_NOTE = ("_Coverage note: this scan reads tool names, descriptions and MCP annotations only. "
+                 "It does not watch tools run, and it cannot see tools that are not in the input._")
+
+
 def to_markdown(r: AgentRisk) -> str:
     L = [f"# Blast radius report: {r.agent}", "",
          f"**Blast radius score:** {r.score} / 100 ({_tier(r.score)})  ",
@@ -209,6 +265,7 @@ def to_markdown(r: AgentRisk) -> str:
     notes = [(t, n) for t in r.tools for n in t.notes if n != "no stop owner"]
     if notes:
         L += ["", "## Notes", ""] + sorted({f"- {t.server}: {n}" for t, n in notes})
+    L += ["", COVERAGE_NOTE]
     L += ["", "## The five questions", "",
           "| Question | From this scan |", "|---|---|",
           "| Reach | See the Reach column above |",
