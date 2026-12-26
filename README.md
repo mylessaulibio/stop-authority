@@ -10,7 +10,37 @@ You pressed STOP. Did it stop?
 
 Tested on Windows, macOS and Linux. [See the test runs](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml).
 
-## Try it in 60 seconds
+## Try it in 30 seconds
+
+```bash
+pip install stop-authority
+```
+
+Save this as `quickstart.py` and run `python quickstart.py`:
+
+```python
+from stop_authority import StopAuthority
+
+sa = StopAuthority("support-bot", stop_owner="Jordan Lee", allow=["read_ticket"])
+print("before stop:", sa.guard("read_ticket").allowed)
+sa.kill(by="anyone", reason="stop drill")
+print("after stop: ", sa.guard("read_ticket").allowed)
+```
+
+Output:
+
+```
+before stop: True
+after stop:  False
+```
+
+Anyone can pull the stop. Only the named stop owner can lift it.
+
+**Not ready to install?** Take the free, private [Brake Drill self-check](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority). Ten questions, about 60 seconds, no email needed.
+
+**Questions or feedback?** Use [aihabits.ai/contact](https://aihabits.ai/contact.html) or [open an issue](https://github.com/mylessaulibio/stop-authority/issues).
+
+## Try the post-stop audit
 
 ```bash
 pip install stop-authority
@@ -23,7 +53,7 @@ You need the clone for the example Sent folder, since the package doesn't ship i
 
 If mail went out after the stop, the command writes the report and exits with status 2. That is the finding, not a crash. A clean report means nothing was seen on the sources you connected, not that nothing happened.
 
-Haven't pulled a stop yet? Start with the free, private Brake Drill self-check: https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority. For a timed sandbox Stop Test on notional agents, see [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness).
+For a timed sandbox Stop Test on notional agents, see [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness).
 
 This package checks the places an agent's actions actually go, such as a Sent folder or a payment log, and lists what still happened after the stop. That post-stop audit is the main feature. It also has a fail-closed `guard()` with a named stop owner, and a blast radius scan of an agent's tools.
 

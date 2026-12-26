@@ -42,6 +42,8 @@ stop-authority = "stop_authority.cli:main"
 
 [project.urls]
 Homepage = "https://aihabits.ai"
+"Brake Drill" = "https://killswitch.aihabits.ai"
+Contact = "https://aihabits.ai/contact.html"
 Repository = "https://github.com/mylessaulibio/stop-authority"
 Issues = "https://github.com/mylessaulibio/stop-authority/issues"
 
