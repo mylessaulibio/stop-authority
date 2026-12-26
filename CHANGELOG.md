@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.4 (26 December 2026)
+
+README front door update. No code changes.
+
+- README: a "Try it in 30 seconds" block at the top, with pip install stop-authority and a short Python example using the guard.
+- README: direct links near the top to the Brake Drill self-check, aihabits.ai/contact and GitHub Issues.
+- Project links on PyPI now include the Brake Drill and the contact page.
+- Tests: full suite on Linux with Python 3.13: 195 passed.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
+
 ## 0.2.3 (23 December 2026)
 
 Blast radius scan fixes. No change to the guard, the evidence log, the cost cap, or decisions outside the scan.
