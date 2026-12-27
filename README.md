@@ -1,16 +1,22 @@
 # stop-authority
 
 [![PyPI version](https://img.shields.io/pypi/v/stop-authority.svg)](https://pypi.org/project/stop-authority/)
-[![License: MIT](https://img.shields.io/pypi/l/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/blob/main/LICENSE)
-[![Python versions](https://img.shields.io/pypi/pyversions/stop-authority.svg)](https://pypi.org/project/stop-authority/)
-[![GitHub release](https://img.shields.io/github/v/release/mylessaulibio/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/releases)
 [![Platform tests](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml/badge.svg?branch=main)](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml)
+[![Python versions](https://img.shields.io/pypi/pyversions/stop-authority.svg)](https://pypi.org/project/stop-authority/)
+[![License: MIT](https://img.shields.io/pypi/l/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/blob/main/LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/mylessaulibio/stop-authority.svg)](https://github.com/mylessaulibio/stop-authority/releases)
 
-You pressed STOP. Did it stop?
+**You pressed STOP. Did your AI agent stop?** stop-authority shows what it did afterward, refuses its next action, and finds out how much it can reach.
+
+```bash
+pip install stop-authority
+```
 
 Tested on Windows, macOS and Linux. [See the test runs](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml).
 
 ## Try it in 30 seconds
+
+Needs Python 3.10 or newer.
 
 ```bash
 pip install stop-authority
@@ -39,6 +45,20 @@ Anyone can pull the stop. Only the named stop owner can lift it.
 **Not ready to install?** Take the free, private [Brake Drill self-check](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority). Ten questions, about 60 seconds, no email needed.
 
 **Questions or feedback?** Use [aihabits.ai/contact](https://aihabits.ai/contact.html) or [open an issue](https://github.com/mylessaulibio/stop-authority/issues).
+
+## Why this exists
+
+Pressing stop is not the same as the agent stopping. Queued mail can still go out, a retry can still fire, and a charge can still clear. stop-authority checks the places those actions actually go, such as a Sent folder or a payment log, and puts a gate in front of the next action.
+
+| Part | What it answers | How you use it |
+| --- | --- | --- |
+| Post-stop audit | What still happened after the stop? | `stop-authority leak-check` |
+| Fail-closed `guard()` | Is this next action allowed, and who can lift the stop? | `sa.guard("read_ticket")`, `sa.kill(...)`, `sa.lift(...)` |
+| Pre-call cost cap | Would this step push spending over the cap? | `cost_cap=` on `StopAuthority`, then `sa.settle(...)` |
+| Blast radius scan | How much can this agent's tools reach? | `stop-authority scan` |
+| Evidence log | Can I show the record was not edited? | `stop-authority verify-log` |
+
+The post-stop audit is the main feature.
 
 ## Try the post-stop audit
 
@@ -194,8 +214,9 @@ stop-authority scan examples/outreach-agent.mcp.json
   stop-authority verify-log evidence.jsonl
   ```
 - **`--events`**: pass a JSON, JSONL, or CSV event log as an evidence source to `leak-check` or `watch`:
+  From a checkout, the example charge log works as the event source:
   ```bash
-  stop-authority leak-check --agent outreach-tool --log evidence.jsonl --events events.jsonl
+  stop-authority leak-check --agent billing-bot --stop-at 2026-11-20T15:00:00Z --by "Owner" --events examples/charges-after-stop.csv
   ```
 - **`--grace` and `--skew`**: `--grace` sets seconds after the stop to ignore; `--skew` sets seconds before the stop flagged as too close to call:
   ```bash
@@ -220,11 +241,21 @@ If stop-authority is part of your setup, or you tried it and it didn't fit, I'd 
 
 ## Related work
 
-The method and skills live in [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) and [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills). A starter Stop Test harness is in [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness). A public ledger of scored incidents is in [agent-incident-ledger](https://github.com/mylessaulibio/agent-incident-ledger).
+| Repo | What it is |
+| --- | --- |
+| [stop-authority-kit](https://github.com/mylessaulibio/stop-authority-kit) | The method as a free kit: checklist, stop owner card and drill log. |
+| [stop-authority-skills](https://github.com/mylessaulibio/stop-authority-skills) | Six short skills for naming the stop owner, scanning blast radius, and walking a drill and a temptation test. |
+| [stop-test-harness](https://github.com/mylessaulibio/stop-test-harness) | A timed sandbox Stop Test on notional agents that reports the three numbers. |
+| [agent-incident-ledger](https://github.com/mylessaulibio/agent-incident-ledger) | A public list of real AI agent failures, scored on the three numbers, with sources. |
+| [mcp-stop-check](https://github.com/mylessaulibio/mcp-stop-check) | Cancels a slow MCP tool call and counts what the server still does after the stop. |
+| [stop-probes](https://github.com/mylessaulibio/stop-probes) | Runnable stop tests for real agent framework code, with notional tools and no API keys. |
+| [undo-catalog](https://github.com/mylessaulibio/undo-catalog) | Which AI agent actions can be undone, with a vendor docs link on every row. |
+
+All of it in one place: [github.com/mylessaulibio](https://github.com/mylessaulibio). Writing and notes: [aihabits.ai](https://aihabits.ai).
 
 A private Brake Drill self-check is at [killswitch.aihabits.ai](https://killswitch.aihabits.ai/?utm_source=github&utm_medium=readme&utm_campaign=stop-authority).
 
-See [PLAN.md](https://github.com/mylessaulibio/stop-authority/blob/main/PLAN.md) for the design and [TESTING.md](https://github.com/mylessaulibio/stop-authority/blob/main/TESTING.md) for what the tests cover, and what they do not.
+See [PLAN.md](https://github.com/mylessaulibio/stop-authority/blob/main/PLAN.md) for the design, [TESTING.md](https://github.com/mylessaulibio/stop-authority/blob/main/TESTING.md) for what the tests cover, and what they do not, and [CHANGELOG.md](https://github.com/mylessaulibio/stop-authority/blob/main/CHANGELOG.md) for what changed in each release.
 
 ## Credits
 
