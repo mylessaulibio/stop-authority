@@ -141,7 +141,7 @@ If file permissions prevent reading the kill file, fix those permissions before 
 Limits of the stop:
 
 - Keep `state_dir` outside the agent's write access. That is the real protection. Whoever can delete or rewrite all of the state files (`<agent_id>.kill.json`, any `<agent_id>.stop.hold*` markers, and `<agent_id>.log.jsonl`) can still clear a stop in these ways:
-  - Delete all of the files (or empty the kill file and log and delete all stop markers).
+  - Delete the kill file and all stop markers, and delete or empty the log.
   - Delete the kill file and all stop markers, and cut the log back to before the stop entry.
   - Delete all stop markers, delete or rewrite the kill file to say not killed, and append a `lift` entry to the log.
   - Delete the kill file and all stop markers, and replace the log with a new valid chain that has no stop for this agent.
@@ -157,7 +157,7 @@ Limits of the stop:
 
 ### Archive the guard log
 
-From 0.2.5, after an owner lift, moving, emptying or deleting `<agent_id>.log.jsonl`, or copying `<agent_id>.kill.json` to another machine without the log, stops the agent until the owner calls `lift()` again. Copy both files to keep the lifted state on another machine. Copying the log alone, and leaving the original in place, does not stop the agent.
+After an owner lift done with 0.2.5, moving, emptying or deleting `<agent_id>.log.jsonl`, or copying `<agent_id>.kill.json` to another machine without the log, stops the agent until the owner calls `lift()` again. Copy both files to keep the lifted state on another machine. Copying the log alone, and leaving the original in place, does not stop the agent.
 
 Each `guard()` check reads the whole log, so checks slow down as the log grows. Measured on one Linux machine, a check took about 0.3 seconds at 10,000 entries and 2.8 seconds at 100,000, against 0.03 and 0.36 seconds in 0.2.4. To start a new, shorter log, archive the log as follows.
 
