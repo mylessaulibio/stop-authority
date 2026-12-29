@@ -211,36 +211,67 @@ class StopAuthority:
     def _hold_path(self) -> Path:
         return self.state_dir / f"{self.agent_id}.stop.hold"
 
+    def _list_hold_markers(self) -> set[Path]:
+        """Return all stop markers for this agent: legacy <agent_id>.stop.hold
+        and per-stop <agent_id>.stop.hold.<id> files. Raises OSError if
+        state_dir cannot be listed so callers fail closed."""
+        exact = f"{self.agent_id}.stop.hold"
+        prefix = exact + "."
+        found: set[Path] = set()
+        with os.scandir(self.state_dir) as it:
+            for entry in it:
+                if entry.name == exact or entry.name.startswith(prefix):
+                    found.add(Path(entry.path))
+        return found
+
     def _hold_present(self) -> bool:
         try:
-            p = self._hold_path()
-            return p.exists() or p.is_symlink()
+            return bool(self._list_hold_markers())
         except OSError:
             return True
 
-    def _read_hold(self) -> Optional[bytes]:
-        p = self._hold_path()
-        try:
-            if not p.exists() and not p.is_symlink():
-                return None
-            return p.read_bytes()
-        except OSError:
-            return b"\x00UNREADABLE"
-
-    def _set_hold(self, token: str) -> bool:
-        """Write the stop marker immediately with no lock. Best effort.
-        Returns True if the marker exists on disk (or is unreadable, which also
-        reads as stopped), False if it could not be created."""
-        path = self._hold_path()
+    def _write_hold(self, path: Path, state: dict) -> bool:
+        """Write one uniquely named stop marker immediately with no lock.
+        Best effort. Even if os.write fails (e.g. ENOSPC), the created file
+        stays on disk so guard() fails closed."""
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
             try:
-                os.write(fd, token.encode("ascii"))
+                with contextlib.suppress(OSError):
+                    os.write(fd, json.dumps(state).encode("utf-8"))
             finally:
                 os.close(fd)
             return True
         except OSError:
             return self._hold_present()
+
+    def _restore_kill_file_from_markers(self, markers: set[Path]) -> None:
+        """If lift() wrote killed: False just as a lock-bypassing kill() arrived,
+        restore kill.json to killed: True from the newest surviving marker so
+        kill.json agrees with the marker and log."""
+        try:
+            cur = json.loads(self.kill_file.read_text())
+            if isinstance(cur, dict) and cur.get("killed") is True:
+                return
+        except Exception:
+            return  # unreadable kill file already fails closed
+        state: dict = {
+            "killed": True, "by": "unknown", "reason": "stop active",
+            "scope": ["all"], "ts": time.time(),
+        }
+        for m in sorted(markers, key=lambda p: p.name, reverse=True):
+            try:
+                data = json.loads(m.read_text())
+                if isinstance(data, dict) and data.get("killed") is True:
+                    state = data
+                    break
+            except Exception:
+                continue
+        try:
+            self._write_kill_file(state)
+        except OSError:
+            with contextlib.suppress(OSError):
+                self._write_stop_in_place(state)
 
     def _try_switch_lock(self, wait_s: float = 0.5):
         """Try to take the kill switch lock for kill(), for at most wait_s seconds
@@ -473,9 +504,9 @@ class StopAuthority:
         return bool(self._kill_state().get("killed"))
 
     def kill(self, by: str, reason: str = "", scope: Iterable[str] = ("all",)):
-        """Anyone may pull the stop. It takes effect immediately via the stop
-        marker file before waiting for any lock, and the stop (who, when, scope)
-        goes into the kill file and hash-chained log.
+        """Anyone may pull the stop. It takes effect immediately via a uniquely
+        named stop marker file before waiting for any lock, and the stop (who,
+        when, scope) goes into the kill file and hash-chained log.
 
         A stop is never blocked or prevented by the kill switch lock, temp file,
         replace, fsync or chmod problems. If the marker cannot be written, kill()
@@ -486,9 +517,15 @@ class StopAuthority:
         stop = StopEvent(self.agent_id, by, datetime.now(timezone.utc), list(scope), reason)
         state = {"killed": True, "by": by, "reason": reason,
                  "scope": stop.scope, "ts": stop.at.timestamp()}
-        token = f"{time.time_ns()}-{os.getpid()}-{uuid.uuid4().hex}\n"
-        # 1. Take effect immediately with no lock.
-        self._set_hold(token)
+        stop_id = f"{time.time_ns():020d}-{os.getpid()}-{uuid.uuid4().hex}"
+        marker_path = self.state_dir / f"{self.agent_id}.stop.hold.{stop_id}"
+        try:
+            old_markers = self._list_hold_markers()
+        except OSError:
+            old_markers = set()
+        # 1. Take effect immediately with no lock via a unique marker no active
+        #    lift() saw when it started.
+        self._write_hold(marker_path, state)
         # 2. Try the kill switch lock for a short bounded time (at most 0.5 s).
         lock_handle = self._try_switch_lock(0.5)
         try:
@@ -497,10 +534,18 @@ class StopAuthority:
                 self._write_kill_file(state)
             except OSError:
                 self._write_stop_in_place(state)
-            # 4. Set the marker again in case a lift removed it meanwhile.
-            self._set_hold(token)
+            # 4. Ensure this stop's marker exists (in case a lift started between
+            #    step 1 and step 2 and removed it before we got the lock).
+            self._write_hold(marker_path, state)
             # 5. Record the stop in the hash-chained log.
             record_stop(self.log, stop)
+            # 6. Under the switch lock, prune markers that existed before step 1
+            #    so repeated kills do not pile up files. Our own marker stays.
+            if lock_handle is not None and marker_path.exists():
+                for old in old_markers:
+                    if old != marker_path:
+                        with contextlib.suppress(OSError):
+                            old.unlink()
         finally:
             if lock_handle is not None:
                 self._release_switch_lock(lock_handle)
@@ -529,8 +574,35 @@ class StopAuthority:
         except Exception as exc:
             return f"it cannot be read or written ({exc.__class__.__name__})"
 
-    def lift(self, by: str, reason: str = "", owner_key: Optional[str] = None) -> None:
+    def _append_lift_entry(self, by: str, reason: str, seen_markers: set[Path]) -> bool:
+        """Under the log lock, check for any stop marker created after
+        seen_markers and append either 'lift' or 'lift_superseded'.
+        Returns True if superseded by a newer stop, False if lifted."""
+        with self.log._lock():
+            newer = self._list_hold_markers() - seen_markers
+            if newer:
+                self.log.append({
+                    "event": "lift_superseded",
+                    "agent_id": self.agent_id,
+                    "by": by,
+                    "reason": reason,
+                    "detail": "newer stop arrived during lift; agent stays stopped",
+                })
+                return True
+            self.log.append({
+                "event": "lift",
+                "agent_id": self.agent_id,
+                "by": by,
+                "reason": reason,
+            })
+            return False
+
+    def lift(self, by: str, reason: str = "", owner_key: Optional[str] = None) -> bool:
         """Only the named stop owner can lift the stop.
+
+        Returns True if the stop was lifted, or False if a newer stop arrived
+        during the lift (in which case the agent stays stopped and the log
+        records the exact outcome).
 
         If the guard's log is damaged (its chain does not verify, it cannot
         be read or written, or it is not a file), the lift is refused with
@@ -548,7 +620,10 @@ class StopAuthority:
                                  "reason": "owner key did not match"})
                 raise PermissionError("owner key did not match")
         with self._switch_lock():
-            hold_at_lock = self._read_hold()
+            # 1. Snapshot the exact markers present when this lift began.
+            #    Any stop started after this point creates a new marker not in
+            #    seen_markers, so this lift can never remove it.
+            seen_markers = self._list_hold_markers()
             problem = self._log_problem()
             if problem is not None:
                 raise RuntimeError(
@@ -556,16 +631,30 @@ class StopAuthority:
                     "The agent stays stopped, and nothing was changed. To recover, copy the damaged log "
                     "somewhere safe as evidence, put back a good copy of the log from before the damage, "
                     "then lift again.")
-            # If a stop wrote a new marker while this lift held the lock,
-            # keep the marker and kill file stopped so that stop is never lost.
-            current_hold = self._read_hold()
-            if current_hold is None or current_hold == hold_at_lock:
-                # Clear the stop marker before writing killed: false. A stop written
-                # after this point puts the marker back, and guard() stays stopped.
+            # 2. Under the log lock, check for any marker created after step 1
+            #    and append the log entry before clearing state. If a newer stop
+            #    already arrived, log "lift_superseded" (never "lift") so no
+            #    completed stop can ever read as lifted.
+            superseded = self._append_lift_entry(by, reason, seen_markers)
+            # 3. Remove only the exact markers snapshotted in step 1.
+            for marker in seen_markers:
                 with contextlib.suppress(FileNotFoundError):
-                    self._hold_path().unlink()
-                self._write_kill_file({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()})
-            self.log.append({"event": "lift", "agent_id": self.agent_id, "by": by, "reason": reason})
+                    marker.unlink()
+            if superseded:
+                return False
+            # 4. Write killed: False only if no newer marker appeared since step 1.
+            remaining = self._list_hold_markers()
+            if remaining:
+                return False
+            self._write_kill_file({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()})
+            # 5. If a lock-bypassing stop arrived during _write_kill_file,
+            #    restore kill.json from the surviving marker so all three
+            #    sources (marker, kill file, log) agree the agent is stopped.
+            remaining = self._list_hold_markers()
+            if remaining:
+                self._restore_kill_file_from_markers(remaining)
+                return False
+            return True
 
     # ---- the gate ----
     def _decide(self, action: str, payload: Any, session: str) -> tuple[bool, str, str]:
