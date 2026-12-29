@@ -122,7 +122,21 @@ sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull i
 sa.lift(by="Jordan Lee")                                       # only the owner can lift it
 ```
 
-The stop is kept in `<agent_id>.kill.json` and a per-stop marker `<agent_id>.stop.hold.<id>` (legacy `<agent_id>.stop.hold` is also honored) in `state_dir`, and every stop and owner lift is also written to the guard's log, `<agent_id>.log.jsonl`. When `kill()` is called, it creates its own uniquely named stop marker right away with no lock so the stop takes effect at once, then waits at most 0.5 seconds for the kill switch lock before writing `<agent_id>.kill.json` and logging the stop. From 0.2.5, if the kill file is missing or says the agent is not stopped, the guard checks for any stop marker and checks its log. If any stop marker is present, `state_dir` cannot be listed, or the log shows a stop with no owner lift after it, the agent stays stopped. Only an owner `lift()` removes the markers it saw when it started, writes `killed: false`, and logs the lift (returning `True` if lifted, or `False` if a newer stop arrived during the lift, in which case the newer stop stays active and the log records a `lift_superseded` entry instead of `lift`). So deleting, emptying or rewriting the kill file alone does not lift the stop.
+The stop is saved in three places in `state_dir`: the kill file (`<agent_id>.kill.json`), a uniquely named marker for each stop (`<agent_id>.stop.hold.<id>`), and the guard's log (`<agent_id>.log.jsonl`). The log records every stop and owner lift. The older marker name, `<agent_id>.stop.hold`, still counts.
+
+`kill()` writes its marker first, without waiting for a lock, so the stop takes effect at once. It then waits up to 0.5 seconds for the kill switch lock, writes the kill file and logs the stop. If it does not get that lock, it continues without it.
+
+From 0.2.5, if the kill file is missing or says the agent is not stopped, the guard also checks the markers and the log. The agent stays stopped if any marker is present, if `state_dir` cannot be listed, or if the log shows a stop with no owner lift after it. So deleting, emptying or rewriting the kill file alone does not lift the stop.
+
+The agent is also stopped if the kill file exists but cannot be read or is not valid, for example if it is empty or its `killed` value is not `true` or `false`.
+
+Only the owner can lift a stop, by calling `lift()`. It removes the markers it saw when it started. If no newer stop is found, it writes `killed: false` and logs the lift. It returns `True` when it completes and no newer stop is present, even if the agent was never stopped.
+
+`lift()` returns `False` if a newer stop arrived during the lift. The newer stop stays active. If the newer stop is found before the lift is logged, the log records `lift_superseded` instead of `lift`. If it arrives after the lift is logged but before `lift()` returns, the log still contains `lift`.
+
+If anyone other than the owner calls `lift()`, or a file or lock error prevents the lift, it raises an error instead of returning `False`.
+
+If file permissions prevent reading the kill file, fix those permissions before calling `lift()`. Otherwise, `lift()` can return `True` and log the lift, while the kill file stays unreadable and the agent stays stopped.
 
 Limits of the stop:
 
@@ -147,7 +161,7 @@ From 0.2.5, after an owner lift, moving, emptying or deleting `<agent_id>.log.js
 
 Each `guard()` check reads the whole log, so checks slow down as the log grows. Measured on one Linux machine, a check took about 0.3 seconds at 10,000 entries and 2.8 seconds at 100,000, against 0.03 and 0.36 seconds in 0.2.4. To start a new, shorter log, archive the log as follows.
 
-1. Pause the agent and every process that uses this log. Go on only if the agent is allowed to run now, because the last step lifts the stop.
+1. Pause the agent and every process that uses this log, and keep them paused until step 4 is done. Go on only if the agent is allowed to run now, because the last step lifts the stop.
 2. Copy the log to an archive folder and check the copy. These Linux shell commands run from the folder that holds `state_dir`. Change the names to match yours, and use a new archive file name each time.
 
    ```bash
@@ -157,14 +171,14 @@ Each `guard()` check reads the whole log, so checks slow down as the log grows. 
      stop-authority verify-log ../stop-archive/support-bot-1.log.jsonl
    ```
 
-3. Go on only if `cmp` printed nothing and `verify-log` printed `chain intact`. Then move the original log to a second new file in the archive folder. The agent is now stopped.
+3. Go on only if `cmp` printed nothing and `verify-log` printed `chain intact`. Then move the original log to a second new file in the archive folder. If the owner last lifted this agent's stop with 0.2.5, the agent is now stopped again. Moving the log does not stop an agent that was never stopped, or one whose last lift was done with 0.2.4, so keep everything paused until step 4 is done.
 
    ```bash
    mv -n .stop_authority/support-bot.log.jsonl ../stop-archive/support-bot-1.moved.log.jsonl
    cmp ../stop-archive/support-bot-1.log.jsonl ../stop-archive/support-bot-1.moved.log.jsonl && echo "archive matches"
    ```
 
-4. If the files match, lift the stop as the owner. If they do not match, do not lift.
+4. If the files match, call `lift()` as the owner, even if the agent was never stopped. If they do not match, do not lift.
 
    ```python
    print(sa.lift(by="Jordan Lee", reason="log archived"))  # must print True
