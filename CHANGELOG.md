@@ -2,7 +2,7 @@
 
 ## 0.2.5 (29 December 2026)
 
-Fixes from a security review of 0.2.4. Not released yet.
+Fixes from a security review of 0.2.4.
 
 - Missing mbox: a missing or mistyped `--mbox` path was created as an empty file, and the check reported NOTHING SEEN with exit 0. It is no longer created, and the result is STOP NOT PROVEN with exit 2, in `leak-check`, `watch` and the library. A folder or an unreadable file as the mbox was already STOP NOT PROVEN.
 - `watch` exit code: `watch` warned when a source could not be read, but exited 0. It now exits 2. A real leak still exits 2. Exit codes are listed in the README.
