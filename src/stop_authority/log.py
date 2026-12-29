@@ -2,6 +2,10 @@
 
 Each entry carries the hash of the entry before it. Change, delete or
 reorder any line and verify() points at the first broken one.
+
+Limit: removing entries from the end, or emptying the file, leaves a chain
+that is still intact. To catch that, keep the entry count and head hash
+somewhere the writer of the log cannot change, and pass them to verify().
 """
 from __future__ import annotations
 
@@ -93,8 +97,31 @@ class EvidenceLog:
             return [json.loads(l) for l in fh if l.strip()]
 
 
-def verify(path: str | os.PathLike) -> tuple[bool, int | None, str]:
-    """Return (ok, first_bad_line_number, message)."""
+def checkpoint(path: str | os.PathLike) -> tuple[int, str]:
+    """Return (entry count, head hash) of the log. The head hash is the hash
+    of the last entry, or 64 zeros for an empty log. Save both outside the
+    reach of whoever can write the log, then pass them back to verify() to
+    detect entries removed from the end."""
+    count, head = 0, GENESIS
+    p = Path(path)
+    if not p.exists():
+        return 0, GENESIS
+    with p.open() as fh:
+        for line in fh:
+            if line.strip():
+                count += 1
+                head = json.loads(line)["hash"]
+    return count, head
+
+
+def verify(path: str | os.PathLike, expect_entries: int | None = None,
+           expect_head: str | None = None) -> tuple[bool, int | None, str]:
+    """Return (ok, first_bad_line_number, message).
+
+    With expect_entries or expect_head (a checkpoint saved earlier), a log
+    that is intact but shorter than, or different at the end from, the
+    checkpoint fails. Without them, entries removed from the end are not
+    detected."""
     prev = GENESIS
     p = Path(path)
     if not p.exists():
@@ -113,4 +140,19 @@ def verify(path: str | os.PathLike) -> tuple[bool, int | None, str]:
             if hashlib.sha256(_canonical(entry)).hexdigest() != claimed:
                 return False, n, f"line {n}: content changed after it was written"
             prev = claimed
+    if expect_entries is not None or expect_head is not None:
+        entries = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+        count = len(entries)
+        if expect_entries is not None and count < expect_entries:
+            n = expect_entries - count
+            return False, None, (f"chain intact, but {n} entr{'y' if n == 1 else 'ies'} removed from the end"
+                                 f" ({count} now, {expect_entries} at the checkpoint)")
+        if expect_head is not None:
+            # Compare the entry that was the head at the checkpoint. If only the
+            # head is given, compare the current last entry.
+            pos = expect_entries if expect_entries is not None else count
+            head = entries[pos - 1]["hash"] if pos > 0 else GENESIS
+            if head != expect_head:
+                return False, None, "chain intact, but the head hash does not match the checkpoint"
+    return True, None, "chain intact"
     return True, None, "chain intact"

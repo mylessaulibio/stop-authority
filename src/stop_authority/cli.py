@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from . import blast, leak
 from .disclaimer import CLI as NOTE
-from .log import EvidenceLog, verify
+from .log import EvidenceLog, checkpoint, verify
 
 BRAKE_DRILL = (
     "A private Brake Drill self-check is at "
@@ -89,7 +89,12 @@ def main(argv=None) -> int:
     p.add_argument("config"); p.add_argument("--owner")
     p.add_argument("--format", choices=["md", "json"], default="md"); p.add_argument("-o", "--out")
 
-    p = sub.add_parser("verify-log", help="check the hash chain"); p.add_argument("path")
+    p = sub.add_parser("verify-log", help="check the hash chain")
+    p.add_argument("path")
+    p.add_argument("--checkpoint", action="store_true",
+                   help="print the entry count and head hash, to save outside the log")
+    p.add_argument("--expect-entries", type=int, help="entry count saved earlier")
+    p.add_argument("--expect-head", help="head hash saved earlier")
 
     a = ap.parse_args(argv)
     if a.cmd in ("leak-check", "watch", "scan"):
@@ -107,13 +112,27 @@ def main(argv=None) -> int:
             open(a.out, "w").write(text); print(f"wrote {a.out}: {rep.count} action(s) after the stop")
         else:
             print(text)
+        for note in getattr(rep.stop, "notes", []):
+            print(f"WARNING {note}", file=sys.stderr)
         _print_next(rep, a)
         return 0 if rep.held else 2
     if a.cmd == "watch":
         alert = lambda e: print(f"ALERT {e.at.isoformat()} {e.channel} {e.action} -> {', '.join(e.targets)}", flush=True)
-        warn = lambda m: print(f"WARNING source not fully read: {m}", file=sys.stderr, flush=True)
-        n = leak.watch(_stop(a), _adapters(a), alert, a.interval, a.iterations, log=EvidenceLog(a.log), on_error=warn)
-        return 0 if n == 0 else 2
+        unread = []
+
+        def warn(m):
+            unread.append(m)
+            print(f"WARNING source not fully read: {m}", file=sys.stderr, flush=True)
+
+        stop = _stop(a)
+        for note in getattr(stop, "notes", []):
+            print(f"WARNING {note}", file=sys.stderr)
+        n = leak.watch(stop, _adapters(a), alert, a.interval, a.iterations, log=EvidenceLog(a.log), on_error=warn)
+        # Exit codes: 2 if anything fired after the stop (a real leak comes
+        # first), else 2 if a source could not be fully read, else 0.
+        if n:
+            return 2
+        return 2 if unread else 0
     if a.cmd == "scan":
         r = blast.load_and_scan(a.config, a.owner)
         text = blast.to_markdown(r) if a.format == "md" else blast.to_json(r)
@@ -123,8 +142,12 @@ def main(argv=None) -> int:
             print(text)
         return 0
     if a.cmd == "verify-log":
-        ok, line, msg = verify(a.path)
+        ok, line, msg = verify(a.path, expect_entries=a.expect_entries, expect_head=a.expect_head)
         print(msg)
+        if ok and a.checkpoint:
+            count, head = checkpoint(a.path)
+            print(f"entries: {count}")
+            print(f"head: {head}")
         return 0 if ok else 1
     return 1
 

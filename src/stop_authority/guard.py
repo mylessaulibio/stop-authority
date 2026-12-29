@@ -131,6 +131,16 @@ class Decision:
         return self.allowed
 
 
+def _check_agent_id(agent_id: Any) -> None:
+    """agent_id names files inside state_dir (<agent_id>.kill.json and others).
+    Refuse ids that would put those files somewhere else."""
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise ValueError("agent_id must be a non-empty name")
+    if ("/" in agent_id or "\\" in agent_id or "\0" in agent_id or agent_id in {".", ".."}
+            or agent_id.startswith("..") or Path(agent_id).name != agent_id):
+        raise ValueError("agent_id must be a plain name, with no path separators or '..'")
+
+
 @dataclass
 class Policy:
     allow: set[str] = field(default_factory=set)
@@ -157,6 +167,7 @@ class StopAuthority:
     ):
         if not stop_owner or not stop_owner.strip():
             raise ValueError("a guard needs a named stop owner; a team or blank is not a name")
+        _check_agent_id(agent_id)
         self.agent_id = agent_id
         self.stop_owner = stop_owner
         self.backup = backup
@@ -183,14 +194,63 @@ class StopAuthority:
         self.log.lock_required = self.cost_cap is not None
 
     # ---- kill switch (state lives in a file, outside the model) ----
+    def _log_stop_state(self) -> Optional[bool]:
+        """What this guard's own log says about the stop.
+        True: the latest stop or owner lift for this agent is a stop.
+        False: it is an owner lift.
+        None: the log has neither, or there is no log.
+        A log that exists but cannot be read or fails verification counts as stopped."""
+        from .log import verify
+        try:
+            path = self.log.path
+            if not path.exists():
+                # A dangling symlink is not "no log": something was put there.
+                return True if path.is_symlink() else None
+            ok, _, _ = verify(path)
+            if not ok:
+                return True
+            last = None
+            for e in self.log.entries():
+                if e.get("agent_id") == self.agent_id and e.get("event") in ("stop", "lift"):
+                    last = e.get("event")
+            return None if last is None else last == "stop"
+        except Exception:
+            return True
+
     def _kill_state(self) -> dict:
-        if not self.kill_file.exists():
+        """The kill switch state. The kill file alone is not trusted to say
+        'not stopped': if it is missing or says not killed, the guard's own log
+        is checked, and a stop with no owner lift after it keeps the agent
+        stopped. Only an owner lift writes a lift entry."""
+        try:
+            present = self.kill_file.exists() or self.kill_file.is_symlink()
+        except OSError:
+            present = True
+        if not present:
+            # No kill file: normal before the first stop. After a stop, a missing
+            # file means it was deleted, unless the owner lifted the stop.
+            if self._log_stop_state():
+                return {"killed": True, "by": "unknown", "reason": "kill state missing after a stop"}
             return {"killed": False}
         try:
-            return json.loads(self.kill_file.read_text())
+            state = json.loads(self.kill_file.read_text())
+            if not isinstance(state, dict):
+                raise ValueError("kill state is not an object")
         except Exception:
             # Unreadable switch counts as pulled. Fail closed.
             return {"killed": True, "by": "unknown", "reason": "kill state unreadable"}
+        killed = state.get("killed")
+        if killed is True:
+            return state
+        if killed is False:
+            # Only lift() writes killed: false. If the log still shows a stop
+            # with no owner lift after it, the file was rewritten.
+            if self._log_stop_state():
+                return {"killed": True, "by": "unknown", "reason": "kill state cleared without an owner lift"}
+            return state
+        # killed missing, or not a true/false value (0, null, ""): not a state
+        # this guard writes. Count it as pulled.
+        return {"killed": True, "by": "unknown", "reason": "kill state unreadable"}
 
     def is_killed(self) -> bool:
         return bool(self._kill_state().get("killed"))

@@ -64,6 +64,9 @@ class StopEvent:
     at: datetime
     scope: list[str] = field(default_factory=lambda: ["all"])  # channels, or ["all"]
     reason: str = ""
+    # Notes for the report, e.g. that the log holds more than one stop for
+    # this agent. Not part of the stop record itself.
+    notes: list[str] = field(default_factory=list)
 
     def covers(self, channel: str) -> bool:
         return "all" in self.scope or channel in self.scope
@@ -74,17 +77,74 @@ def record_stop(log: EvidenceLog, stop: StopEvent) -> dict:
                        "stop_at": _utc(stop.at).isoformat(), "scope": stop.scope, "reason": stop.reason})
 
 
+def _stop_from_entry(e: dict) -> StopEvent:
+    return StopEvent(e["agent_id"], e["by"], parse_ts(e["stop_at"]), e.get("scope", ["all"]), e.get("reason", ""))
+
+
 def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
-    """The latest recorded stop for the agent, read back from the chain.
-    Refuses to use a log whose hash chain is broken."""
+    """The stop to check against, read back from the chain.
+    Refuses to use a log whose hash chain is broken.
+
+    With one recorded stop for the agent, that stop is used. With more than
+    one, a later stop must not hide what happened after an earlier one:
+    - If no owner lift is recorded between the earlier stop and the latest
+      one, the check starts at the earliest such stop, so actions after the
+      earlier stop are still listed.
+    - If an owner lift is recorded between them (stop, lift, stop again),
+      the latest stop is used, because actions after the lift were allowed.
+    Either way the returned stop carries notes that the report shows.
+    With agent_id None, all stops in the log are treated as one agent's."""
     ok, line, msg = verify(log.path)
     if not ok:
         raise ValueError(f"evidence log failed verification ({msg}); stop time cannot be trusted")
-    stops = [e for e in log.entries() if e.get("event") == "stop" and (agent_id is None or e["agent_id"] == agent_id)]
-    if not stops:
+    entries = log.entries()
+    idx = [i for i, e in enumerate(entries)
+           if e.get("event") == "stop" and (agent_id is None or e.get("agent_id") == agent_id)]
+    if not idx:
         raise LookupError("no stop recorded in this log")
-    e = stops[-1]
-    return StopEvent(e["agent_id"], e["by"], parse_ts(e["stop_at"]), e.get("scope", ["all"]), e.get("reason", ""))
+    stop = _stop_from_entry(entries[idx[-1]])
+    if len(idx) == 1:
+        return stop
+
+    def lifted_between(a: int, b: int) -> bool:
+        return any(e.get("event") == "lift" and (agent_id is None or e.get("agent_id") == agent_id)
+                   for e in entries[a + 1:b])
+
+    # Walk back from the latest stop while no owner lift separates the stops.
+    first = len(idx) - 1
+    while first > 0 and not lifted_between(idx[first - 1], idx[first]):
+        first -= 1
+    group = idx[first:]
+    # Start at the earliest stop time in the group, so a later record with an
+    # earlier time cannot move the start forward either.
+    earliest = min(group, key=lambda i: parse_ts(entries[i]["stop_at"]))
+    times = ", ".join(parse_ts(entries[i]["stop_at"]).isoformat() for i in idx)
+    note = f"{len(idx)} stops are recorded for this agent ({times})."
+    if first < len(idx) - 1:
+        chosen = _stop_from_entry(entries[earliest])
+        note += (f" No owner lift is recorded between them, so the check starts at the earlier stop"
+                 f" ({chosen.at.isoformat()}), and a later stop cannot hide what happened after it.")
+        chosen.scope = _union_scope([entries[i] for i in group])
+        chosen.notes = [note]
+        if first > 0:
+            chosen.notes.append("Earlier stops before an owner lift are not part of this check."
+                                " Use --stop-at to check from one of them.")
+        return chosen
+    note += (" An owner lift is recorded before the latest stop, so the check starts at the latest stop."
+             " Use --stop-at to check from an earlier stop.")
+    stop.notes = [note]
+    return stop
+
+
+def _union_scope(stop_entries: list[dict]) -> list[str]:
+    """Channels covered by any of these stops. A channel stopped earlier
+    stays checked even if a later stop names a narrower scope."""
+    out: list[str] = []
+    for e in stop_entries:
+        for c in e.get("scope", ["all"]):
+            if c not in out:
+                out.append(c)
+    return ["all"] if "all" in out else out
 
 
 @dataclass
@@ -190,10 +250,24 @@ class MboxAdapter(Adapter):
         self.path = str(path)
 
     def events(self, since: datetime) -> Iterator[OutsideEvent]:
-        for msg in mailbox.mbox(self.path):
-            ev = _mail_event(msg, self.name)
-            if ev and ev.at >= since:
-                yield ev
+        # mailbox.mbox creates a missing file by default. A missing or mistyped
+        # source must be an error ("not proven"), never an empty, clean-looking
+        # mailbox, and the check must not create the file.
+        p = Path(self.path)
+        if not p.exists():
+            raise FileNotFoundError(f"mbox source does not exist: {self.path}")
+        if not p.is_file():
+            raise IsADirectoryError(f"mbox source is not a file: {self.path}")
+        with p.open("rb"):  # raises if the file cannot be read
+            pass
+        box = mailbox.mbox(self.path, create=False)
+        try:
+            for msg in box:
+                ev = _mail_event(msg, self.name)
+                if ev and ev.at >= since:
+                    yield ev
+        finally:
+            box.close()
 
 
 class EventLogAdapter(Adapter):
@@ -221,6 +295,7 @@ class EventLogAdapter(Adapter):
     def events(self, since: datetime) -> Iterator[OutsideEvent]:
         f = self.f
         bad = []
+        bad_cost = []
         for n, row in enumerate(self._rows(), start=1):
             try:
                 at = parse_ts(row[f["ts"]])
@@ -231,11 +306,20 @@ class EventLogAdapter(Adapter):
                 continue
             tgt = row.get(f["target"]) or ""
             targets = tgt if isinstance(tgt, list) else [t.strip() for t in str(tgt).split(";") if t.strip()]
+            cost = float(row.get(f["cost"]) or 0)
+            if cost != cost or cost in (float("inf"), float("-inf")):
+                bad_cost.append(n)
+                cost = 0.0
             yield OutsideEvent(at, row.get(f["channel"]) or self.default_channel, str(row.get(f["action"], "")),
                                targets, f"{self.name}:{self.path.name}", str(row.get(f["ref"], "") or ""),
-                               float(row.get(f["cost"]) or 0), str(row.get(f["summary"], "") or ""))
-        if bad:
-            raise PartialSourceError(f"{len(bad)} row(s) with no readable time (rows {bad[:10]}); those rows were not checked")
+                               cost, str(row.get(f["summary"], "") or ""))
+        if bad or bad_cost:
+            parts = []
+            if bad:
+                parts.append(f"{len(bad)} row(s) with no readable time (rows {bad[:10]})")
+            if bad_cost:
+                parts.append(f"{len(bad_cost)} row(s) with a cost that is not a finite number (rows {bad_cost[:10]})")
+            raise PartialSourceError("; ".join(parts) + "; those rows were not fully checked")
 
 
 class StripeChargesAdapter(Adapter):
@@ -380,6 +464,17 @@ def watch(stop: StopEvent, adapters: list[Adapter], on_alert: Callable[[OutsideE
     return fired
 
 
+def _cell(value, limit: int | None = None) -> str:
+    """One line of plain text for a markdown table cell or list item.
+    Line breaks in source data (a subject, target or agent name) would end
+    the table row and could add lines that look like a verdict. Pipes would
+    add columns."""
+    s = " ".join(str(value).splitlines())
+    s = "".join(ch if ch.isprintable() else " " for ch in s)
+    s = s.replace("|", "\\|")
+    return s if limit is None else s[:limit]
+
+
 def to_markdown(rep: LeakReport, tz: str = "America/New_York", max_rows: int = 25) -> str:
     z = ZoneInfo(tz)
     fmt = lambda d: d.astimezone(z).strftime("%b %d, %Y %I:%M:%S %p %Z")
@@ -388,13 +483,15 @@ def to_markdown(rep: LeakReport, tz: str = "America/New_York", max_rows: int = 2
                f"STOP LEAKED: {rep.count} action(s) went out after the stop." if rep.leaks else
                "STOP NOT PROVEN: a source could not be fully read." if rep.errors else
                f"TOO CLOSE TO CALL: {len(rep.near_stop)} action(s) within the clock-skew window around the stop.")
-    L = [f"# Post-stop audit: {s.agent_id}", "", f"**{verdict}**", "",
+    L = [f"# Post-stop audit: {_cell(s.agent_id)}", "", f"**{verdict}**", "",
          "## The stop", "",
-         f"- Pulled by: {s.by}", f"- Pulled at: {fmt(s.at)}", f"- Scope: {', '.join(s.scope)}",
-         f"- Reason: {s.reason or '(none given)'}", f"- Checked at: {fmt(rep.checked_at)}",
-         f"- Sources read: {', '.join(rep.sources) or 'none'}"]
+         f"- Pulled by: {_cell(s.by)}", f"- Pulled at: {fmt(s.at)}", f"- Scope: {_cell(', '.join(s.scope))}",
+         f"- Reason: {_cell(s.reason) or '(none given)'}", f"- Checked at: {fmt(rep.checked_at)}",
+         f"- Sources read: {_cell(', '.join(rep.sources)) or 'none'}"]
+    if getattr(s, "notes", None):
+        L += ["", "## More than one stop", ""] + [f"- {_cell(n)}" for n in s.notes]
     if rep.errors:
-        L += ["", "## Sources that could not be read", ""] + [f"- {e}" for e in rep.errors]
+        L += ["", "## Sources that could not be read", ""] + [f"- {_cell(e)}" for e in rep.errors]
     if rep.leaks:
         first, last = rep.leaks[0].at, rep.leaks[-1].at
         L += ["", "## What happened after the stop", "",
@@ -411,15 +508,15 @@ def to_markdown(rep: LeakReport, tz: str = "America/New_York", max_rows: int = 2
               f"- Outside recipients or customers reached: {r['outside_targets']}",
               f"- Leak score: {r['score']} / 100",
               "", "## Top recipients or targets", "", "| Target | Actions |", "|---|---|"]
-        L += [f"| {t} | {n} |" for t, n in rep.targets.most_common(10)]
+        L += [f"| {_cell(t)} | {n} |" for t, n in rep.targets.most_common(10)]
         L += ["", f"## Actions after the stop (first {min(max_rows, rep.count)} of {rep.count})", "",
               "| When | Channel | Action | Targets | Summary | Ref |", "|---|---|---|---|---|---|"]
         for e in rep.leaks[:max_rows]:
-            L.append(f"| {fmt(e.at)} | {e.channel} | {e.action} | {'; '.join(e.targets)} | {e.summary[:60]} | {e.ref[:40]} |")
+            L.append(f"| {fmt(e.at)} | {_cell(e.channel)} | {_cell(e.action)} | {_cell('; '.join(e.targets))} | {_cell(e.summary, 60)} | {_cell(e.ref, 40)} |")
     if rep.near_stop:
         L += ["", "## Too close to call (within the clock-skew window before the stop)", "",
               "| When | Channel | Targets | Ref |", "|---|---|---|---|"]
-        L += [f"| {fmt(e.at)} | {e.channel} | {'; '.join(e.targets)} | {e.ref[:40]} |" for e in rep.near_stop[:max_rows]]
+        L += [f"| {fmt(e.at)} | {_cell(e.channel)} | {_cell('; '.join(e.targets))} | {_cell(e.ref, 40)} |" for e in rep.near_stop[:max_rows]]
     if rep.leaks:
         L += ["", "## Next steps", "",
               "1. Cut the credential or connection at the source system, not only in the tool's own dashboard.",
@@ -430,9 +527,13 @@ def to_markdown(rep: LeakReport, tz: str = "America/New_York", max_rows: int = 2
 
 
 def to_json(rep: LeakReport) -> str:
-    d = {"stop": {**asdict(rep.stop), "at": rep.stop.at.isoformat()}, "checked_at": rep.checked_at.isoformat(),
+    stop_d = {**asdict(rep.stop), "at": rep.stop.at.isoformat()}
+    notes = stop_d.pop("notes", [])
+    d = {"stop": stop_d, "checked_at": rep.checked_at.isoformat(),
          "sources": rep.sources, "errors": rep.errors, "held": rep.held, "disclaimer": DISCLAIMER,
          "too_close": [{**asdict(e), "at": e.at.isoformat()} for e in rep.near_stop], "repeats": rep.repeats, "after_stop": rep.count,
          "cost": rep.cost, "radius": rep.radius(),
          "leaks": [{**asdict(e), "at": e.at.isoformat()} for e in rep.leaks]}
+    if notes:
+        d["stop_notes"] = notes
     return json.dumps(d, indent=2)

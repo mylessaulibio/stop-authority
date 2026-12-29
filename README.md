@@ -122,6 +122,14 @@ sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull i
 sa.lift(by="Jordan Lee")                                       # only the owner can lift it
 ```
 
+The stop is kept in `<agent_id>.kill.json` in `state_dir`, and every stop and owner lift is also written to the guard's log, `<agent_id>.log.jsonl`. From 0.2.5, if the kill file is missing or says the agent is not stopped, the guard checks its log. If the log shows a stop with no owner lift after it, the agent stays stopped. So deleting, emptying or rewriting the kill file does not lift the stop.
+
+Limits of the stop:
+
+- Keep `state_dir` outside the agent's write access. If someone can delete or empty both the kill file and the log, the stop is cleared. The log check raises the bar from one file to two. It does not replace keeping `state_dir` away from the agent.
+- A `record-stop` written into the guard's own log counts as a stop for this check, even if `kill()` was never called.
+- `agent_id` must be a plain name. From 0.2.5, an `agent_id` with `/`, `\` or `..` is refused, because it could put the state files outside `state_dir`.
+
 ## Pre-call cost cap
 
 Optional. Set `cost_cap` and the guard prices the worst case of a step before the step runs. If spent + reserved + worst case would go over the cap, the step is refused before it acts. A check that runs after the call can only report money that is already gone.
@@ -213,6 +221,34 @@ stop-authority scan examples/outreach-agent.mcp.json
   ```bash
   stop-authority verify-log evidence.jsonl
   ```
+  The chain catches a changed, deleted or reordered line in the middle. It cannot catch entries removed from the end, or an emptied file, because what is left is still a valid chain. To catch that, save a checkpoint somewhere the agent cannot write, and compare later:
+  ```bash
+  stop-authority verify-log evidence.jsonl --checkpoint
+  # prints: entries: 12 / head: <hash>. Save both outside state_dir.
+  stop-authority verify-log evidence.jsonl --expect-entries 12 --expect-head <hash>
+  ```
+  If entries were removed from the end, the second command exits with status 1. Entries added after the checkpoint are fine: the saved head must still be at the saved position.
+
+## Exit codes
+
+| Command | 0 | 1 | 2 |
+|---|---|---|---|
+| `leak-check` | Nothing seen after the stop on the sources checked | | Anything else: a leak, a source that could not be fully read (STOP NOT PROVEN), or actions too close to call |
+| `watch` | No alerts, and every source was read on every poll | | An alert fired, or a source could not be fully read. A leak takes precedence over an unread source; both exit 2 |
+| `verify-log` | Chain intact, and it matches the checkpoint if one was given | Chain broken, log missing, or checkpoint does not match | |
+| `record-stop`, `scan` | Done | | |
+
+A missing or mistyped `--mbox` path is never created. It counts as a source that could not be read: STOP NOT PROVEN, exit 2, in `leak-check` and `watch`. The same holds for a folder or an unreadable file given as the mbox.
+
+## More than one stop
+
+If the log holds more than one stop for the agent, the report shows them under "More than one stop", and the command prints a warning on stderr.
+
+- If no owner lift is recorded between an earlier stop and the latest one, the check starts at the earlier stop. A later `record-stop` cannot hide what happened after the earlier stop.
+- If an owner lift is recorded between them (stop, lift, stop again), the check starts at the latest stop, because actions after the lift were allowed.
+- `--stop-at` sets the start time yourself.
+
+`record-stop` does not check who records the stop. Anyone who can write the log can add one.
 - **`--events`**: pass a JSON, JSONL, or CSV event log as an evidence source to `leak-check` or `watch`:
   From a checkout, the example charge log works as the event source:
   ```bash

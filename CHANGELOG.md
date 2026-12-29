@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.5 (29 December 2026)
+
+Fixes from a security review of 0.2.4. Not released yet.
+
+- Missing mbox: a missing or mistyped `--mbox` path was created as an empty file, and the check reported NOTHING SEEN with exit 0. It is no longer created, and the result is STOP NOT PROVEN with exit 2, in `leak-check`, `watch` and the library. A folder or an unreadable file as the mbox was already STOP NOT PROVEN.
+- `watch` exit code: `watch` warned when a source could not be read, but exited 0. It now exits 2. A real leak still exits 2. Exit codes are listed in the README.
+- Kill file: deleting the kill file, or rewriting it to say not killed, lifted the stop with no owner check. The guard now checks its own log when the kill file is missing or says not killed, and stays stopped if the log shows a stop with no owner lift after it. A kill file whose `killed` value is not true or false counts as stopped. An owner lift still works and survives a restart. Limit: if the kill file and the log are both deleted or emptied, the stop is cleared. Keep `state_dir` outside the agent's write access.
+- Log tail: entries removed from the end of the log still pass `verify-log`, because the chain alone cannot show it. New optional checkpoint: `verify-log --checkpoint` prints the entry count and head hash. Save them outside the log, then `verify-log --expect-entries N --expect-head HASH` fails if entries were removed from the end. Without a checkpoint, the limit stays.
+- Later stop: a later `record-stop` for the same agent moved the start time forward and could hide an earlier leak. If more than one stop is recorded and no owner lift is recorded between them, the check now starts at the earlier stop. If an owner lift is recorded between them, the latest stop is used. Either way the report shows the stops and a warning goes to stderr.
+- Hardening: an `agent_id` with a path separator or `..` is refused. Line breaks and pipes in report text, such as a subject line, can no longer add lines or columns to the report. A cost of NaN or infinity in an event log is reported as a source that was partly read, and is not printed as nan.
+- Behavior changes: `watch` exits 2 instead of 0 when a source could not be read. A missing kill file after a recorded stop now means stopped. `load_stop` can return an earlier stop when several are recorded. `agent_id` values with `/`, `\` or `..` are refused. State and logs written by 0.2.4 are read as before.
+- Tests: added `tests/test_fixes_025.py`.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
+
 ## 0.2.4 (26 December 2026)
 
 README front door update. No code changes.
