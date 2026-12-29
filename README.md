@@ -224,7 +224,7 @@ stop-authority scan examples/outreach-agent.mcp.json
   The chain catches a changed, deleted or reordered line in the middle. It cannot catch entries removed from the end, or an emptied file, because what is left is still a valid chain. To catch that, save a checkpoint somewhere the agent cannot write, and compare later:
   ```bash
   stop-authority verify-log evidence.jsonl --checkpoint
-  # prints: entries: 12 / head: <hash>. Save both outside state_dir.
+  # prints "entries: 12" and "head: <hash>" on two lines. Save both outside state_dir.
   stop-authority verify-log evidence.jsonl --expect-entries 12 --expect-head <hash>
   ```
   If entries were removed from the end, the second command exits with status 1. Entries added after the checkpoint are fine: the saved head must still be at the saved position.
