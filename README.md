@@ -126,7 +126,14 @@ The stop is kept in `<agent_id>.kill.json` in `state_dir`, and every stop and ow
 
 Limits of the stop:
 
-- Keep `state_dir` outside the agent's write access. If someone can delete or empty both the kill file and the log, the stop is cleared. The log check raises the bar from one file to two. It does not replace keeping `state_dir` away from the agent.
+- Keep `state_dir` outside the agent's write access. That is the real protection. Someone who can write `state_dir` can clear a stop in these ways:
+  - Delete or empty both the kill file and the log.
+  - Delete the kill file and cut the log back to before the stop entry.
+  - Delete the kill file, or rewrite it to say not killed, and append a `lift` entry to the log.
+  - Delete the kill file and replace the log with a new valid chain that has no stop for this agent.
+
+  The log does not prove who wrote a lift. The log check raises the bar from one file to two. It does not replace keeping `state_dir` away from the agent.
+- If the guard log is damaged, for example an entry was edited or the last line was cut, the agent stays stopped. From 0.2.5, the owner's `lift()` then raises `RuntimeError`, says the log is damaged, and changes nothing, so the lift does not look successful. To recover, copy the damaged `<agent_id>.log.jsonl` somewhere safe as evidence, put back a good copy of the log from before the damage, then lift again. If you have no good copy, keep the damaged log as evidence and ask before you replace it: a missing log lets an owner lift through, but the history is gone.
 - A `record-stop` written into the guard's own log counts as a stop for this check, even if `kill()` was never called.
 - `agent_id` must be a plain name. From 0.2.5, an `agent_id` with `/`, `\` or `..` is refused, because it could put the state files outside `state_dir`.
 
@@ -213,7 +220,7 @@ stop-authority scan examples/outreach-agent.mcp.json
 
 ## More commands
 
-- **`watch`**: alert on anything that fires after the stop (supports `--interval` and `--iterations`):
+- **`watch`**: alert on anything that fires after the stop (supports `--interval` and `--iterations`; `--iterations` must be 1 or more). Without `--iterations`, `watch` runs until you press Ctrl-C. Ctrl-C ends it without a traceback: exit 0 if no alert fired and every source was read, exit 2 otherwise:
   ```bash
   stop-authority watch --agent outreach-tool --log evidence.jsonl --mbox examples/sent-after-stop.mbox --interval 60 --iterations 5
   ```
@@ -229,22 +236,26 @@ stop-authority scan examples/outreach-agent.mcp.json
   ```
   If entries were removed from the end, the second command exits with status 1. Entries added after the checkpoint are fine: the saved head must still be at the saved position.
 
+  Always pass both `--expect-entries` and `--expect-head`. With only the count, a tail that was cut and rewritten to the same or a longer length passes. With only the head, a normal append fails. From 0.2.5, giving only one of them, or a negative `--expect-entries`, is a usage error with exit status 2.
+
 ## Exit codes
 
 | Command | 0 | 1 | 2 |
 |---|---|---|---|
 | `leak-check` | Nothing seen after the stop on the sources checked | | Anything else: a leak, a source that could not be fully read (STOP NOT PROVEN), or actions too close to call |
-| `watch` | No alerts, and every source was read on every poll | | An alert fired, or a source could not be fully read. A leak takes precedence over an unread source; both exit 2 |
-| `verify-log` | Chain intact, and it matches the checkpoint if one was given | Chain broken, log missing, or checkpoint does not match | |
+| `watch` | No alerts, and every source was read on every poll. Also Ctrl-C, if no alert fired and every source was read before it | | An alert fired, or a source could not be fully read. A leak takes precedence over an unread source; both exit 2. Also Ctrl-C after an alert or a read error. Also a usage error, such as `--iterations` below 1 |
+| `verify-log` | Chain intact, and it matches the checkpoint if one was given | Chain broken, log missing, or checkpoint does not match | Usage error: only one checkpoint value given, or a negative `--expect-entries` |
 | `record-stop`, `scan` | Done | | |
 
 A missing or mistyped `--mbox` path is never created. It counts as a source that could not be read: STOP NOT PROVEN, exit 2, in `leak-check` and `watch`. The same holds for a folder or an unreadable file given as the mbox.
+
+From 0.2.5, an existing mbox file that is empty, or whose first line is not an mbox `From ` line, is also STOP NOT PROVEN, exit 2, with a reason. An empty export cannot be told apart from a mailbox that was emptied, so it is not treated as clean. A valid mbox whose messages are all before the stop is still clean. Leading blank lines and Windows CRLF line ends are accepted. An empty `--events` JSONL file is still read as zero events, so it can be clean: an event log with no events is a normal empty file.
 
 ## More than one stop
 
 If the log holds more than one stop for the agent, the report shows them under "More than one stop", and the command prints a warning on stderr.
 
-- If no owner lift is recorded between an earlier stop and the latest one, the check starts at the earlier stop. A later `record-stop` cannot hide what happened after the earlier stop.
+- If no owner lift is recorded between an earlier stop and the latest one, the check starts at the earlier stop. A later `record-stop` alone cannot hide what happened after the earlier stop. A `lift` entry appended between the stops makes the check start at the latest stop, so an earlier leak can be hidden. The log does not prove who wrote a lift. The warning still lists every stop time.
 - If an owner lift is recorded between them (stop, lift, stop again), the check starts at the latest stop, because actions after the lift were allowed.
 - `--stop-at` sets the start time yourself.
 

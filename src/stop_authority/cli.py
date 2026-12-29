@@ -97,6 +97,13 @@ def main(argv=None) -> int:
     p.add_argument("--expect-head", help="head hash saved earlier")
 
     a = ap.parse_args(argv)
+    if a.cmd == "watch" and a.iterations is not None and a.iterations < 1:
+        sub.choices["watch"].error("--iterations must be 1 or more; with 0 no source is read")
+    if a.cmd == "verify-log":
+        if a.expect_entries is not None and a.expect_entries < 0:
+            sub.choices["verify-log"].error("--expect-entries must be 0 or more")
+        if (a.expect_entries is None) != (a.expect_head is None):
+            sub.choices["verify-log"].error("pass --expect-entries and --expect-head together, both from the saved checkpoint")
     if a.cmd in ("leak-check", "watch", "scan"):
         print(NOTE, file=sys.stderr)
     if a.cmd == "record-stop":
@@ -124,10 +131,22 @@ def main(argv=None) -> int:
             unread.append(m)
             print(f"WARNING source not fully read: {m}", file=sys.stderr, flush=True)
 
-        stop = _stop(a)
-        for note in getattr(stop, "notes", []):
-            print(f"WARNING {note}", file=sys.stderr)
-        n = leak.watch(stop, _adapters(a), alert, a.interval, a.iterations, log=EvidenceLog(a.log), on_error=warn)
+        alerts = []
+
+        def on_alert(e):
+            alerts.append(e)
+            alert(e)
+
+        try:
+            stop = _stop(a)
+            for note in getattr(stop, "notes", []):
+                print(f"WARNING {note}", file=sys.stderr)
+            n = leak.watch(stop, _adapters(a), on_alert, a.interval, a.iterations, log=EvidenceLog(a.log), on_error=warn)
+        except KeyboardInterrupt:
+            # Ctrl-C ends watch without a traceback. Exit 2 if an alert fired or
+            # a source could not be fully read before the interrupt, else 0.
+            print("watch stopped by Ctrl-C", file=sys.stderr, flush=True)
+            return 2 if alerts or unread else 0
         # Exit codes: 2 if anything fired after the stop (a real leak comes
         # first), else 2 if a source could not be fully read, else 0.
         if n:

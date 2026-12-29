@@ -267,8 +267,34 @@ class StopAuthority:
         record_stop(self.log, stop)
         return stop
 
+    def _log_problem(self) -> Optional[str]:
+        """Why this guard's log cannot take a lift, or None if it can.
+        A missing log is not a problem: lift() starts a new one."""
+        from .log import verify
+        path = self.log.path
+        try:
+            if not path.exists():
+                return "it is a broken link" if path.is_symlink() else None
+            if not path.is_file():
+                return "it is not a file"
+            ok, _, msg = verify(path)
+            if not ok:
+                return f"its hash chain does not verify ({msg})"
+            self.log.entries()
+            with path.open("ab"):  # the lift entry must be writable
+                pass
+            return None
+        except Exception as exc:
+            return f"it cannot be read or written ({exc.__class__.__name__})"
+
     def lift(self, by: str, reason: str = "", owner_key: Optional[str] = None) -> None:
-        """Only the named stop owner can lift the stop."""
+        """Only the named stop owner can lift the stop.
+
+        If the guard's log is damaged (its chain does not verify, it cannot
+        be read or written, or it is not a file), the lift is refused with
+        RuntimeError before anything is written, because a damaged log keeps
+        the agent stopped. To recover, the owner keeps the damaged log as
+        evidence, puts back a good copy of the log, and lifts again."""
         if by != self.stop_owner:
             self.log.append({"event": "lift_refused", "agent_id": self.agent_id, "by": by,
                              "reason": "only the stop owner can lift"})
@@ -279,6 +305,13 @@ class StopAuthority:
                 self.log.append({"event": "lift_refused", "agent_id": self.agent_id, "by": by,
                                  "reason": "owner key did not match"})
                 raise PermissionError("owner key did not match")
+        problem = self._log_problem()
+        if problem is not None:
+            raise RuntimeError(
+                f"the stop was not lifted: the guard log {self.log.path} is damaged because {problem}. "
+                "The agent stays stopped, and nothing was changed. To recover, copy the damaged log "
+                "somewhere safe as evidence, put back a good copy of the log from before the damage, "
+                "then lift again.")
         self.kill_file.write_text(json.dumps({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()}))
         self.log.append({"event": "lift", "agent_id": self.agent_id, "by": by, "reason": reason})
 

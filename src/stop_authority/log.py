@@ -118,10 +118,18 @@ def verify(path: str | os.PathLike, expect_entries: int | None = None,
            expect_head: str | None = None) -> tuple[bool, int | None, str]:
     """Return (ok, first_bad_line_number, message).
 
-    With expect_entries or expect_head (a checkpoint saved earlier), a log
-    that is intact but shorter than, or different at the end from, the
-    checkpoint fails. Without them, entries removed from the end are not
-    detected."""
+    With a checkpoint saved earlier, pass both expect_entries and
+    expect_head. A log that is intact but shorter than the checkpoint, or
+    different at the checkpoint position, then fails. Passing only one of
+    them, or a negative expect_entries, raises ValueError: the count alone
+    passes a rewritten tail of the same or longer length, and the head
+    alone fails after a normal append. Without a checkpoint, entries
+    removed from the end are not detected."""
+    if (expect_entries is None) != (expect_head is None):
+        raise ValueError("a checkpoint needs both expect_entries and expect_head")
+    if expect_entries is not None and (isinstance(expect_entries, bool) or not isinstance(expect_entries, int)
+                                       or expect_entries < 0):
+        raise ValueError("checkpoint entry count must be a whole number, 0 or more")
     prev = GENESIS
     p = Path(path)
     if not p.exists():
@@ -154,5 +162,4 @@ def verify(path: str | os.PathLike, expect_entries: int | None = None,
             head = entries[pos - 1]["hash"] if pos > 0 else GENESIS
             if head != expect_head:
                 return False, None, "chain intact, but the head hash does not match the checkpoint"
-    return True, None, "chain intact"
     return True, None, "chain intact"

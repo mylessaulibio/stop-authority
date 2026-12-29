@@ -86,7 +86,7 @@ def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
     Refuses to use a log whose hash chain is broken.
 
     With one recorded stop for the agent, that stop is used. With more than
-    one, a later stop must not hide what happened after an earlier one:
+    one, a later stop alone must not hide what happened after an earlier one:
     - If no owner lift is recorded between the earlier stop and the latest
       one, the check starts at the earliest such stop, so actions after the
       earlier stop are still listed.
@@ -123,7 +123,9 @@ def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
     if first < len(idx) - 1:
         chosen = _stop_from_entry(entries[earliest])
         note += (f" No owner lift is recorded between them, so the check starts at the earlier stop"
-                 f" ({chosen.at.isoformat()}), and a later stop cannot hide what happened after it.")
+                 f" ({chosen.at.isoformat()}), and a later stop alone cannot hide what happened after it."
+                 " The log does not prove who wrote a lift: a forged lift entry between the stops"
+                 " would move the start to the latest stop.")
         chosen.scope = _union_scope([entries[i] for i in group])
         chosen.notes = [note]
         if first > 0:
@@ -242,6 +244,24 @@ class ImapSentAdapter(Adapter):
                 yield ev
 
 
+def _mbox_problem(fh) -> Optional[str]:
+    """Why an existing file cannot be trusted as an mbox export, or None.
+
+    An mbox message starts with a line "From ". Leading blank lines and
+    CRLF line ends are fine. An empty file is not trusted: an empty export
+    looks the same as a mailbox that was emptied or never exported."""
+    first = None
+    for line in fh:
+        if line.strip():
+            first = line
+            break
+    if first is None:
+        return "mbox source is empty, so it cannot be told apart from a missing export"
+    if not first.startswith(b"From "):
+        return "mbox source is not an mbox file (its first line does not start with 'From ')"
+    return None
+
+
 class MboxAdapter(Adapter):
     """Reads an mbox file, e.g. a Google Takeout export of the Sent label."""
     name = "mbox"
@@ -258,8 +278,10 @@ class MboxAdapter(Adapter):
             raise FileNotFoundError(f"mbox source does not exist: {self.path}")
         if not p.is_file():
             raise IsADirectoryError(f"mbox source is not a file: {self.path}")
-        with p.open("rb"):  # raises if the file cannot be read
-            pass
+        with p.open("rb") as fh:  # raises if the file cannot be read
+            problem = _mbox_problem(fh)
+        if problem is not None:
+            raise ValueError(f"{problem}: {self.path}")
         box = mailbox.mbox(self.path, create=False)
         try:
             for msg in box:
@@ -439,7 +461,12 @@ def watch(stop: StopEvent, adapters: list[Adapter], on_alert: Callable[[OutsideE
           interval: float = 60, iterations: Optional[int] = None, sleep=time.sleep,
           log: EvidenceLog | None = None, on_error: Optional[Callable[[str], None]] = None) -> int:
     """Poll the adapters; call on_alert once for each new action after the
-    stop. Returns how many alerts fired. iterations=None runs until killed."""
+    stop. Returns how many alerts fired. iterations=None runs until killed.
+    iterations must be 1 or more; with 0 no source would be read, so a
+    value below 1 raises ValueError."""
+    if iterations is not None and (isinstance(iterations, bool) or not isinstance(iterations, int)
+                                   or iterations < 1):
+        raise ValueError("iterations must be 1 or more, or None to run until stopped")
     seen: set = set()
     fired, i = 0, 0
     while iterations is None or i < iterations:
