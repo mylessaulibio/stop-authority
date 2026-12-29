@@ -46,6 +46,8 @@ def _utc(dt: datetime) -> datetime:
 
 
 def parse_ts(value) -> datetime:
+    if value is None or isinstance(value, bool):
+        raise ValueError(f"not a valid timestamp: {value!r}")
     if isinstance(value, datetime):
         return _utc(value)
     if isinstance(value, (int, float)):
@@ -77,8 +79,18 @@ def record_stop(log: EvidenceLog, stop: StopEvent) -> dict:
                        "stop_at": _utc(stop.at).isoformat(), "scope": stop.scope, "reason": stop.reason})
 
 
-def _stop_from_entry(e: dict) -> StopEvent:
-    return StopEvent(e["agent_id"], e["by"], parse_ts(e["stop_at"]), e.get("scope", ["all"]), e.get("reason", ""))
+def _stop_from_entry(e: dict, pos: int | None = None) -> StopEvent:
+    raw = e.get("stop_at")
+    try:
+        if raw is None or isinstance(raw, bool):
+            raise ValueError("missing or null")
+        at = parse_ts(raw)
+    except Exception:
+        where = f" (entry {pos})" if pos is not None else ""
+        raise ValueError(
+            f"stop record{where} has a missing or unreadable stop_at ({raw!r}); stop time cannot be trusted"
+        ) from None
+    return StopEvent(e["agent_id"], e.get("by", "unknown"), at, e.get("scope", ["all"]), e.get("reason", ""))
 
 
 def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
@@ -102,7 +114,8 @@ def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
            if e.get("event") == "stop" and (agent_id is None or e.get("agent_id") == agent_id)]
     if not idx:
         raise LookupError("no stop recorded in this log")
-    stop = _stop_from_entry(entries[idx[-1]])
+    parsed_stops = {i: _stop_from_entry(entries[i], pos=i + 1) for i in idx}
+    stop = parsed_stops[idx[-1]]
     if len(idx) == 1:
         return stop
 
@@ -117,11 +130,11 @@ def load_stop(log: EvidenceLog, agent_id: str | None = None) -> StopEvent:
     group = idx[first:]
     # Start at the earliest stop time in the group, so a later record with an
     # earlier time cannot move the start forward either.
-    earliest = min(group, key=lambda i: parse_ts(entries[i]["stop_at"]))
-    times = ", ".join(parse_ts(entries[i]["stop_at"]).isoformat() for i in idx)
+    earliest = min(group, key=lambda i: parsed_stops[i].at)
+    times = ", ".join(parsed_stops[i].at.isoformat() for i in idx)
     note = f"{len(idx)} stops are recorded for this agent ({times})."
     if first < len(idx) - 1:
-        chosen = _stop_from_entry(entries[earliest])
+        chosen = parsed_stops[earliest]
         note += (f" No owner lift is recorded between them, so the check starts at the earlier stop"
                  f" ({chosen.at.isoformat()}), and a later stop alone cannot hide what happened after it."
                  " The log does not prove who wrote a lift: a forged lift entry between the stops"
@@ -257,6 +270,9 @@ def _mbox_problem(fh) -> Optional[str]:
             break
     if first is None:
         return "mbox source is empty, so it cannot be told apart from a missing export"
+    if first.startswith(b"\xef\xbb\xbf"):
+        return ("mbox source starts with a UTF-8 BOM, which causes Python's mbox reader "
+                "to skip the first message; remove the BOM and re-run")
     if not first.startswith(b"From "):
         return "mbox source is not an mbox file (its first line does not start with 'From ')"
     return None

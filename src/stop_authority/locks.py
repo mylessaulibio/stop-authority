@@ -25,6 +25,16 @@ _thread_locks: dict[str, threading.RLock] = {}
 _held = threading.local()
 
 
+def is_lock_held(lock_path: str | os.PathLike) -> bool:
+    """Whether the current thread already holds file_lock(lock_path)."""
+    try:
+        key = str(Path(lock_path).resolve())
+    except (OSError, RuntimeError):
+        return False
+    depth = getattr(_held, "depth", {})
+    return bool(depth.get(key))
+
+
 def thread_lock(key: str) -> threading.RLock:
     with _registry_guard:
         lock = _thread_locks.get(key)

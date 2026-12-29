@@ -22,13 +22,16 @@ import inspect
 import hmac
 import json
 import os
+import stat
+import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from .costcap import CostLedger, CostStateCorrupt, fmt, to_amount
-from .locks import file_lock
+from .locks import file_lock, is_lock_held, thread_lock
 from .log import EvidenceLog, payload_digest
 
 Approver = Callable[[str, Any, str], bool]
@@ -197,34 +200,211 @@ class StopAuthority:
         self.log.lock_required = self.cost_cap is not None
 
     # ---- kill switch (state lives in a file, outside the model) ----
+    def _switch_lock_path(self) -> Path:
+        return self.state_dir / f"{self.agent_id}.kill.lock"
+
     def _switch_lock(self):
         """One lock for kill() and lift(), held across both the kill file write
         and the log write, so the two cannot interleave."""
-        return file_lock(self.state_dir / f"{self.agent_id}.kill.lock", "the kill switch")
+        return file_lock(self._switch_lock_path(), "the kill switch")
+
+    def _hold_path(self) -> Path:
+        return self.state_dir / f"{self.agent_id}.stop.hold"
+
+    def _hold_present(self) -> bool:
+        try:
+            p = self._hold_path()
+            return p.exists() or p.is_symlink()
+        except OSError:
+            return True
+
+    def _read_hold(self) -> Optional[bytes]:
+        p = self._hold_path()
+        try:
+            if not p.exists() and not p.is_symlink():
+                return None
+            return p.read_bytes()
+        except OSError:
+            return b"\x00UNREADABLE"
+
+    def _set_hold(self, token: str) -> bool:
+        """Write the stop marker immediately with no lock. Best effort.
+        Returns True if the marker exists on disk (or is unreadable, which also
+        reads as stopped), False if it could not be created."""
+        path = self._hold_path()
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+            try:
+                os.write(fd, token.encode("ascii"))
+            finally:
+                os.close(fd)
+            return True
+        except OSError:
+            return self._hold_present()
+
+    def _try_switch_lock(self, wait_s: float = 0.5):
+        """Try to take the kill switch lock for kill(), for at most wait_s seconds
+        across both threads in this process and other processes.
+
+        Returns (tlock, fd) if acquired, or None if the lock is busy, already held
+        by the current thread (e.g. a signal handler during lift), or cannot be
+        used (missing and not creatable, a directory, a FIFO, a symlink loop, no
+        permission). kill() then proceeds without the lock."""
+        path = self._switch_lock_path()
+        if is_lock_held(path):
+            return None
+        deadline = time.monotonic() + wait_s
+        try:
+            tlock = thread_lock(str(path.resolve()))
+        except (OSError, RuntimeError):
+            return None
+        if not tlock.acquire(timeout=wait_s):
+            return None
+        fd = None
+        try:
+            if os.name == "nt":  # pragma: no cover - Windows path, not run in tests
+                lock_mod = None
+            else:
+                import fcntl
+                lock_mod = fcntl
+            flags_rw = os.O_RDWR | os.O_CREAT | getattr(os, "O_NONBLOCK", 0)
+            flags_ro = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            try:
+                fd = os.open(path, flags_rw, 0o666)
+            except OSError:
+                try:
+                    fd = os.open(path, flags_ro)
+                except OSError:
+                    tlock.release()
+                    return None
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                tlock.release()
+                return None
+            while True:
+                try:
+                    if lock_mod is None:  # pragma: no cover - Windows path, not run in tests
+                        import msvcrt
+                        if os.fstat(fd).st_size == 0:
+                            os.write(fd, b"\0")
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        lock_mod.flock(fd, lock_mod.LOCK_EX | lock_mod.LOCK_NB)
+                    return (tlock, fd)
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        os.close(fd)
+                        tlock.release()
+                        return None
+                    time.sleep(0.005)
+        except BaseException:
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            with contextlib.suppress(RuntimeError):
+                tlock.release()
+            return None
+
+    @staticmethod
+    def _release_switch_lock(handle) -> None:
+        tlock, fd = handle
+        try:
+            if os.name == "nt":  # pragma: no cover - Windows path, not run in tests
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(RuntimeError):
+            tlock.release()
+
+    @staticmethod
+    def _default_file_mode() -> int:
+        """Thread-safe default mode for a new kill file, respecting Linux umask
+        without mutating process umask."""
+        try:
+            with open("/proc/self/status", "r") as fh:
+                for line in fh:
+                    if line.startswith("Umask:"):
+                        mask = int(line.split(":", 1)[1].strip(), 8)
+                        return 0o666 & ~mask
+        except OSError:
+            pass
+        return 0o644
+
+    def _cleanup_stale_temps(self, max_age_s: float = 60.0) -> None:
+        """Remove old leftover .<agent>.kill.*.tmp files from crashed writes.
+        Only touches files older than max_age_s so an active writer's temp file
+        is never removed."""
+        cutoff = time.time() - max_age_s
+        prefix = f".{self.agent_id}.kill."
+        try:
+            for entry in os.scandir(self.state_dir):
+                if entry.name.startswith(prefix) and entry.name.endswith(".tmp"):
+                    with contextlib.suppress(OSError):
+                        if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            os.unlink(entry.path)
+        except OSError:
+            pass
 
     def _write_kill_file(self, state: dict) -> None:
         """Write the kill file in one step: write a temp file, then replace.
         A reader never sees a half-written file, even if a writer crashes."""
-        import tempfile
         fd, tmp = tempfile.mkstemp(dir=self.state_dir, prefix=f".{self.agent_id}.kill.", suffix=".tmp")
         try:
             # mkstemp makes the file private (0600). Keep the mode a normal write gives.
             try:
                 mode = self.kill_file.stat().st_mode & 0o777
             except OSError:
-                mask = os.umask(0)
-                os.umask(mask)
-                mode = 0o666 & ~mask
-            os.chmod(tmp, mode)
+                mode = self._default_file_mode()
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, mode)
             with os.fdopen(fd, "w") as fh:
                 fh.write(json.dumps(state))
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.kill_file)
+            if os.name == "nt":  # pragma: no cover - Windows path, not run in tests
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, self.kill_file)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.005)
+            else:
+                os.replace(tmp, self.kill_file)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
             raise
+        self._cleanup_stale_temps()
+
+    def _write_stop_in_place(self, state: dict) -> None:
+        """Last resort for a stop: write the kill file directly, as 0.2.4 did.
+        Used only when the temp file and replace cannot be done, for example a
+        folder that cannot create new files or a Windows replace contention.
+        A torn write reads as stopped."""
+        payload = json.dumps(state)
+        attempts = 5 if os.name == "nt" else 1
+        for attempt in range(attempts):
+            try:
+                with open(self.kill_file, "w") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                    with contextlib.suppress(OSError):
+                        os.fsync(fh.fileno())
+                return
+            except PermissionError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(0.005)
 
     def _log_stop_state(self) -> Optional[bool]:
         """What this guard's own log says about the stop.
@@ -238,22 +418,23 @@ class StopAuthority:
             if not path.exists():
                 # A dangling symlink is not "no log": something was put there.
                 return True if path.is_symlink() else None
-            ok, _, _ = verify(path)
-            if not ok:
-                return True
-            last = None
-            for e in self.log.entries():
-                if e.get("agent_id") == self.agent_id and e.get("event") in ("stop", "lift"):
-                    last = e.get("event")
-            return None if last is None else last == "stop"
+            with self.log._lock():
+                ok, _, _ = verify(path)
+                if not ok:
+                    return True
+                last = None
+                for e in self.log.entries():
+                    if e.get("agent_id") == self.agent_id and e.get("event") in ("stop", "lift"):
+                        last = e.get("event")
+                return None if last is None else last == "stop"
         except Exception:
             return True
 
     def _kill_state(self) -> dict:
         """The kill switch state. The kill file alone is not trusted to say
-        'not stopped': if it is missing or says not killed, the guard's own log
-        is checked, and a stop with no owner lift after it keeps the agent
-        stopped. Only an owner lift writes a lift entry."""
+        'not stopped': the stop marker file and the guard's own log are also
+        checked, and a stop with no owner lift after it keeps the agent
+        stopped. Only an owner lift removes the marker and writes a lift entry."""
         try:
             present = self.kill_file.exists() or self.kill_file.is_symlink()
         except OSError:
@@ -261,6 +442,8 @@ class StopAuthority:
         if not present:
             # No kill file: normal before the first stop. After a stop, a missing
             # file means it was deleted, unless the owner lifted the stop.
+            if self._hold_present():
+                return {"killed": True, "by": "unknown", "reason": "stop active"}
             if self._log_stop_state():
                 return {"killed": True, "by": "unknown", "reason": "kill state missing after a stop"}
             return {"killed": False}
@@ -274,6 +457,8 @@ class StopAuthority:
         killed = state.get("killed")
         if killed is True:
             return state
+        if self._hold_present():
+            return {"killed": True, "by": "unknown", "reason": "stop active"}
         if killed is False:
             # Only lift() writes killed: false. If the log still shows a stop
             # with no owner lift after it, the file was rewritten.
@@ -288,21 +473,44 @@ class StopAuthority:
         return bool(self._kill_state().get("killed"))
 
     def kill(self, by: str, reason: str = "", scope: Iterable[str] = ("all",)):
-        """Anyone may pull the stop. It takes effect on the very next guard() call,
-        and the stop (who, when, scope) goes into the hash-chained log so a
-        post-stop audit can check what still happened after it."""
+        """Anyone may pull the stop. It takes effect immediately via the stop
+        marker file before waiting for any lock, and the stop (who, when, scope)
+        goes into the kill file and hash-chained log.
+
+        A stop is never blocked or prevented by the kill switch lock, temp file,
+        replace, fsync or chmod problems. If the marker cannot be written, kill()
+        still writes the kill file (atomic, falling back to a direct write). If
+        nothing can be written, a clear error is raised."""
         from .leak import StopEvent, record_stop
         from datetime import datetime, timezone
         stop = StopEvent(self.agent_id, by, datetime.now(timezone.utc), list(scope), reason)
-        with self._switch_lock():
-            self._write_kill_file({"killed": True, "by": by, "reason": reason,
-                                   "scope": stop.scope, "ts": stop.at.timestamp()})
+        state = {"killed": True, "by": by, "reason": reason,
+                 "scope": stop.scope, "ts": stop.at.timestamp()}
+        token = f"{time.time_ns()}-{os.getpid()}-{uuid.uuid4().hex}\n"
+        # 1. Take effect immediately with no lock.
+        self._set_hold(token)
+        # 2. Try the kill switch lock for a short bounded time (at most 0.5 s).
+        lock_handle = self._try_switch_lock(0.5)
+        try:
+            # 3. Write the kill file (atomic, falling back to a direct write).
+            try:
+                self._write_kill_file(state)
+            except OSError:
+                self._write_stop_in_place(state)
+            # 4. Set the marker again in case a lift removed it meanwhile.
+            self._set_hold(token)
+            # 5. Record the stop in the hash-chained log.
             record_stop(self.log, stop)
+        finally:
+            if lock_handle is not None:
+                self._release_switch_lock(lock_handle)
         return stop
 
     def _log_problem(self) -> Optional[str]:
         """Why this guard's log cannot take a lift, or None if it can.
-        A missing log is not a problem: lift() starts a new one."""
+        A missing log is not a problem: lift() starts a new one.
+        Verifies under the log lock so concurrent guard() appends cannot cause
+        a false damaged-log refusal."""
         from .log import verify
         path = self.log.path
         try:
@@ -310,12 +518,13 @@ class StopAuthority:
                 return "it is a broken link" if path.is_symlink() else None
             if not path.is_file():
                 return "it is not a file"
-            ok, _, msg = verify(path)
-            if not ok:
-                return f"its hash chain does not verify ({msg})"
-            self.log.entries()
-            with path.open("ab"):  # the lift entry must be writable
-                pass
+            with self.log._lock():
+                ok, _, msg = verify(path)
+                if not ok:
+                    return f"its hash chain does not verify ({msg})"
+                self.log.entries()
+                with path.open("ab"):  # the lift entry must be writable
+                    pass
             return None
         except Exception as exc:
             return f"it cannot be read or written ({exc.__class__.__name__})"
@@ -339,6 +548,7 @@ class StopAuthority:
                                  "reason": "owner key did not match"})
                 raise PermissionError("owner key did not match")
         with self._switch_lock():
+            hold_at_lock = self._read_hold()
             problem = self._log_problem()
             if problem is not None:
                 raise RuntimeError(
@@ -346,7 +556,15 @@ class StopAuthority:
                     "The agent stays stopped, and nothing was changed. To recover, copy the damaged log "
                     "somewhere safe as evidence, put back a good copy of the log from before the damage, "
                     "then lift again.")
-            self._write_kill_file({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()})
+            # If a stop wrote a new marker while this lift held the lock,
+            # keep the marker and kill file stopped so that stop is never lost.
+            current_hold = self._read_hold()
+            if current_hold is None or current_hold == hold_at_lock:
+                # Clear the stop marker before writing killed: false. A stop written
+                # after this point puts the marker back, and guard() stays stopped.
+                with contextlib.suppress(FileNotFoundError):
+                    self._hold_path().unlink()
+                self._write_kill_file({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()})
             self.log.append({"event": "lift", "agent_id": self.agent_id, "by": by, "reason": reason})
 
     # ---- the gate ----

@@ -122,17 +122,17 @@ sa.kill(by="anyone", reason="bad refund", scope=["charge"])  # anyone can pull i
 sa.lift(by="Jordan Lee")                                       # only the owner can lift it
 ```
 
-The stop is kept in `<agent_id>.kill.json` in `state_dir`, and every stop and owner lift is also written to the guard's log, `<agent_id>.log.jsonl`. From 0.2.5, if the kill file is missing or says the agent is not stopped, the guard checks its log. If the log shows a stop with no owner lift after it, the agent stays stopped. So deleting, emptying or rewriting the kill file does not lift the stop.
+The stop is kept in `<agent_id>.kill.json` and a stop marker `<agent_id>.stop.hold` in `state_dir`, and every stop and owner lift is also written to the guard's log, `<agent_id>.log.jsonl`. When `kill()` is called, it writes `<agent_id>.stop.hold` right away with no lock so the stop takes effect before waiting on any lock, then writes `<agent_id>.kill.json` and logs the stop. From 0.2.5, if the kill file is missing or says the agent is not stopped, the guard checks the stop marker and its log. If the stop marker is present or unreadable, or the log shows a stop with no owner lift after it, the agent stays stopped. Only an owner `lift()` removes `<agent_id>.stop.hold`, writes `killed: false`, and logs a lift. So deleting, emptying or rewriting the kill file alone does not lift the stop.
 
 Limits of the stop:
 
-- Keep `state_dir` outside the agent's write access. That is the real protection. Someone who can write `state_dir` can clear a stop in these ways:
-  - Delete or empty both the kill file and the log.
-  - Delete the kill file and cut the log back to before the stop entry.
-  - Delete the kill file, or rewrite it to say not killed, and append a `lift` entry to the log.
-  - Delete the kill file and replace the log with a new valid chain that has no stop for this agent.
+- Keep `state_dir` outside the agent's write access. That is the real protection. Whoever can delete or rewrite all of the state files (`<agent_id>.kill.json`, `<agent_id>.stop.hold`, and `<agent_id>.log.jsonl`) can still clear a stop in these ways:
+  - Delete all three files (or empty the kill file and log and delete the stop marker).
+  - Delete the kill file and the stop marker, and cut the log back to before the stop entry.
+  - Delete the stop marker, delete or rewrite the kill file to say not killed, and append a `lift` entry to the log.
+  - Delete the kill file and the stop marker, and replace the log with a new valid chain that has no stop for this agent.
 
-  The log does not prove who wrote a lift. The log check raises the bar from one file to two. It does not replace keeping `state_dir` away from the agent.
+  The log does not prove who wrote a lift. Checking the marker and the log raises the bar from one file to all three, and it does not replace keeping `state_dir` outside the agent's write access.
 - If the guard log is damaged, for example an entry was edited or the last line was cut, the agent stays stopped. From 0.2.5, the owner's `lift()` then raises `RuntimeError`, says the log is damaged, and changes nothing, so the lift does not look successful. To recover, copy the damaged `<agent_id>.log.jsonl` somewhere safe as evidence, put back a good copy of the log from before the damage, then lift again. If you have no good copy, keep the damaged log as evidence and ask before you replace it: a missing log lets an owner lift through, but the history is gone.
 - A `record-stop` written into the guard's own log counts as a stop for this check, even if `kill()` was never called.
 - `agent_id` must be a plain name. From 0.2.5, an `agent_id` with `/`, `\` or `..` is refused, because it could put the state files outside `state_dir`.

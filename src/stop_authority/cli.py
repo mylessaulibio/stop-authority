@@ -113,7 +113,12 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "leak-check":
         log = EvidenceLog(a.log)
-        rep = leak.leak_check(_stop(a), _adapters(a), log=log, grace_seconds=a.grace, skew_seconds=a.skew)
+        try:
+            stop = _stop(a)
+        except (ValueError, LookupError, OSError) as exc:
+            print(f"STOP NOT PROVEN: {exc}", file=sys.stderr)
+            return 2
+        rep = leak.leak_check(stop, _adapters(a), log=log, grace_seconds=a.grace, skew_seconds=a.skew)
         text = leak.to_markdown(rep, a.tz) if a.format == "md" else leak.to_json(rep)
         if a.out:
             open(a.out, "w").write(text); print(f"wrote {a.out}: {rep.count} action(s) after the stop")
@@ -138,7 +143,11 @@ def main(argv=None) -> int:
             alert(e)
 
         try:
-            stop = _stop(a)
+            try:
+                stop = _stop(a)
+            except (ValueError, LookupError, OSError) as exc:
+                print(f"STOP NOT PROVEN: {exc}", file=sys.stderr)
+                return 2
             for note in getattr(stop, "notes", []):
                 print(f"WARNING {note}", file=sys.stderr)
             n = leak.watch(stop, _adapters(a), on_alert, a.interval, a.iterations, log=EvidenceLog(a.log), on_error=warn)
