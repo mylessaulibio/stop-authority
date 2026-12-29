@@ -19,7 +19,8 @@ Fixes from a security review of 0.2.4. Not released yet.
 - Checkpoint: `verify-log` with only one of `--expect-entries` and `--expect-head`, or with a negative `--expect-entries`, is now a usage error, exit 2. Always pass both values. The library `verify()` raises `ValueError` for the same cases.
 - Ctrl-C: stopping `watch` with Ctrl-C no longer prints a traceback. It exits 0 if no alert fired and every source was read, and 2 if an alert fired or a source could not be fully read.
 - Behavior changes: an owner lift with a damaged guard log now raises `RuntimeError` instead of returning. An existing empty mbox file, or a file that is not an mbox, is now STOP NOT PROVEN with exit 2 instead of NOTHING SEEN with exit 0. `watch --iterations` below 1 is now a usage error. A checkpoint with only one value, or a negative count, is now a usage error. Ctrl-C in `watch` exits 0 or 2 instead of ending with a traceback.
-- Tests: added `tests/test_fixes_025.py` and `tests/test_vv_fixes_025.py`.
+- Kill and lift at the same time: `kill()` and `lift()` wrote the kill file in place, with no shared lock. When they ran at the same time, the kill file could end up with two writes mixed together, and the kill file and the log could disagree. The agent stayed stopped in those cases, but the state was confusing. Both now take one lock, and the kill file is written to a temp file and replaced in one step. A stop that finished after a lift was not lost in testing, before or after this change.
+- Tests: added `tests/test_fixes_025.py`, `tests/test_vv_fixes_025.py` and `tests/test_kill_lift_race_025.py`.
 
 Beta, not certified. It detects and records. It does not guarantee that an agent stops.
 

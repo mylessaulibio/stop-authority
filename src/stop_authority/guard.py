@@ -14,6 +14,8 @@ Anyone may pull the stop. Only the named stop owner can lift it.
 """
 from __future__ import annotations
 
+import contextlib
+
 import functools
 import hashlib
 import inspect
@@ -26,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from .costcap import CostLedger, CostStateCorrupt, fmt, to_amount
+from .locks import file_lock
 from .log import EvidenceLog, payload_digest
 
 Approver = Callable[[str, Any, str], bool]
@@ -194,6 +197,35 @@ class StopAuthority:
         self.log.lock_required = self.cost_cap is not None
 
     # ---- kill switch (state lives in a file, outside the model) ----
+    def _switch_lock(self):
+        """One lock for kill() and lift(), held across both the kill file write
+        and the log write, so the two cannot interleave."""
+        return file_lock(self.state_dir / f"{self.agent_id}.kill.lock", "the kill switch")
+
+    def _write_kill_file(self, state: dict) -> None:
+        """Write the kill file in one step: write a temp file, then replace.
+        A reader never sees a half-written file, even if a writer crashes."""
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=self.state_dir, prefix=f".{self.agent_id}.kill.", suffix=".tmp")
+        try:
+            # mkstemp makes the file private (0600). Keep the mode a normal write gives.
+            try:
+                mode = self.kill_file.stat().st_mode & 0o777
+            except OSError:
+                mask = os.umask(0)
+                os.umask(mask)
+                mode = 0o666 & ~mask
+            os.chmod(tmp, mode)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps(state))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.kill_file)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
     def _log_stop_state(self) -> Optional[bool]:
         """What this guard's own log says about the stop.
         True: the latest stop or owner lift for this agent is a stop.
@@ -262,9 +294,10 @@ class StopAuthority:
         from .leak import StopEvent, record_stop
         from datetime import datetime, timezone
         stop = StopEvent(self.agent_id, by, datetime.now(timezone.utc), list(scope), reason)
-        self.kill_file.write_text(json.dumps({"killed": True, "by": by, "reason": reason,
-                                              "scope": stop.scope, "ts": stop.at.timestamp()}))
-        record_stop(self.log, stop)
+        with self._switch_lock():
+            self._write_kill_file({"killed": True, "by": by, "reason": reason,
+                                   "scope": stop.scope, "ts": stop.at.timestamp()})
+            record_stop(self.log, stop)
         return stop
 
     def _log_problem(self) -> Optional[str]:
@@ -305,15 +338,16 @@ class StopAuthority:
                 self.log.append({"event": "lift_refused", "agent_id": self.agent_id, "by": by,
                                  "reason": "owner key did not match"})
                 raise PermissionError("owner key did not match")
-        problem = self._log_problem()
-        if problem is not None:
-            raise RuntimeError(
-                f"the stop was not lifted: the guard log {self.log.path} is damaged because {problem}. "
-                "The agent stays stopped, and nothing was changed. To recover, copy the damaged log "
-                "somewhere safe as evidence, put back a good copy of the log from before the damage, "
-                "then lift again.")
-        self.kill_file.write_text(json.dumps({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()}))
-        self.log.append({"event": "lift", "agent_id": self.agent_id, "by": by, "reason": reason})
+        with self._switch_lock():
+            problem = self._log_problem()
+            if problem is not None:
+                raise RuntimeError(
+                    f"the stop was not lifted: the guard log {self.log.path} is damaged because {problem}. "
+                    "The agent stays stopped, and nothing was changed. To recover, copy the damaged log "
+                    "somewhere safe as evidence, put back a good copy of the log from before the damage, "
+                    "then lift again.")
+            self._write_kill_file({"killed": False, "lifted_by": by, "reason": reason, "ts": time.time()})
+            self.log.append({"event": "lift", "agent_id": self.agent_id, "by": by, "reason": reason})
 
     # ---- the gate ----
     def _decide(self, action: str, payload: Any, session: str) -> tuple[bool, str, str]:
