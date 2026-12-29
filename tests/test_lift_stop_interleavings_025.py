@@ -156,12 +156,13 @@ def test_stop_at_every_lift_boundary_survives(tmp_path, monkeypatch, mode, bound
 
             def hooked():
                 calls[0] += 1
-                # Call 3 is the post-unlink marker read before _write_kill_file
-                # (outside log._lock so thread/process stops can complete cleanly).
-                if calls[0] == 3 and boundary == "before_marker_read":
+                # Call 2 is the post-unlink marker read before _write_kill_file
+                # (outside log._lock so thread/process stops can complete cleanly;
+                # in RC4 _append_lift_entry moved after _write_kill_file).
+                if calls[0] == 2 and boundary == "before_marker_read":
                     trigger()
                 res = orig()
-                if calls[0] == 3 and boundary == "after_marker_read":
+                if calls[0] == 2 and boundary == "after_marker_read":
                     trigger()
                 return res
 
