@@ -1,4 +1,4 @@
-# Weekly cross-platform tests: Linux, macOS and Windows.
+# Cross-platform tests: Linux, macOS and Windows on code changes; Linux and Windows weekly.
 # Tests only. This workflow never publishes, tags or releases anything.
 name: Platform tests
 
@@ -25,7 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Weekly scheduled runs skip macOS, because GitHub often cancels queued Mac jobs.
+        # Pushes, pull requests and manual runs still test all three systems.
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
