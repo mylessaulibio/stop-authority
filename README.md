@@ -139,6 +139,39 @@ Limits of the stop:
 - A `record-stop` written into the guard's own log counts as a stop for this check, even if `kill()` was never called.
 - `agent_id` must be a plain name. From 0.2.5, an `agent_id` with `/`, `\` or `..` is refused, because it could put the state files outside `state_dir`. On case-insensitive filesystems (default macOS and Windows), agent IDs that differ only by case share the same state files, so distinct agents sharing a `state_dir` must not differ only by case.
 - If a directory exists at a stop marker path (`<agent_id>.stop.hold` or a valid `<agent_id>.stop.hold.<id>`), the guard stays stopped and `lift()` raises `IsADirectoryError` without changing any files or writing a `lift` entry. Inspect and remove that directory, then lift again.
+- A stop called from a signal handler in the same thread while a lift is writing its log entry keeps the agent stopped, but the log can show the lift after that stop.
+
+### Archive the guard log
+
+From 0.2.5, after an owner lift, moving, emptying or deleting `<agent_id>.log.jsonl`, or copying `<agent_id>.kill.json` to another machine without the log, stops the agent until the owner calls `lift()` again. Copy both files to keep the lifted state on another machine. Copying the log alone, and leaving the original in place, does not stop the agent.
+
+Each `guard()` check reads the whole log, so checks slow down as the log grows. Measured on one Linux machine, a check took about 0.3 seconds at 10,000 entries and 2.8 seconds at 100,000, against 0.03 and 0.36 seconds in 0.2.4. To start a new, shorter log, archive the log as follows.
+
+1. Pause the agent and every process that uses this log. Go on only if the agent is allowed to run now, because the last step lifts the stop.
+2. Copy the log to an archive folder and check the copy. These Linux shell commands run from the folder that holds `state_dir`. Change the names to match yours, and use a new archive file name each time.
+
+   ```bash
+   mkdir -p ../stop-archive
+   cp -n .stop_authority/support-bot.log.jsonl ../stop-archive/support-bot-1.log.jsonl
+   cmp .stop_authority/support-bot.log.jsonl ../stop-archive/support-bot-1.log.jsonl &&
+     stop-authority verify-log ../stop-archive/support-bot-1.log.jsonl
+   ```
+
+3. Go on only if `cmp` printed nothing and `verify-log` printed `chain intact`. Then move the original log to a second new file in the archive folder. The agent is now stopped.
+
+   ```bash
+   mv -n .stop_authority/support-bot.log.jsonl ../stop-archive/support-bot-1.moved.log.jsonl
+   cmp ../stop-archive/support-bot-1.log.jsonl ../stop-archive/support-bot-1.moved.log.jsonl && echo "archive matches"
+   ```
+
+4. If the files match, lift the stop as the owner. If they do not match, do not lift.
+
+   ```python
+   print(sa.lift(by="Jordan Lee", reason="log archived"))  # must print True
+   print(sa.is_killed())                                  # must print False
+   ```
+
+The new log starts with that lift. Earlier stops stay only in the archived log, so check the archive for them. Keep the archive where the agent cannot write.
 
 ## Pre-call cost cap
 

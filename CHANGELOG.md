@@ -22,6 +22,9 @@ Fixes from a security review of 0.2.4. Not released yet.
 - Kill and lift at the same time: `kill()` and `lift()` previously wrote the kill file in place with no shared lock, which could mix two writes together. `kill()` now writes a uniquely named `<agent_id>.stop.hold.<id>` marker immediately with no lock so the stop takes effect at once, tries the shared kill switch lock for at most 0.5 s (across threads and processes, and 0 s if the same thread already holds it, such as in a signal handler), writes the kill file atomically with a direct-write fallback on `OSError`, ensures its marker is on disk, logs the stop, and prunes older markers under the lock. `lift()` snapshots the markers present when it starts, verifies the guard log under the log lock so concurrent `guard()` writes cannot trigger a false damaged-log error, refuses any directory marker before changing files, unlinks only the snapshotted markers, writes `kill.json` with `killed: false` and a unique `lift_id` (kept fail-closed until logged), then under the log lock checks for any newer marker and logs `lift` (or restores `kill.json` and logs `lift_superseded`), returning `True` if lifted or `False` if overtaken by a newer stop. If any step fails or crashes before the final log append, no `lift` entry is written and the agent stays stopped; if the final log append fails, `kill.json` is restored to stopped and `RuntimeError` is raised so the owner can fix the log and retry. Stale `.<agent_id>.kill.<rand>.tmp` regular files older than 60 seconds (with a dot-free random suffix) are cleaned up automatically.
 - Malformed or missing `stop_at` in a stop record: `load_stop()` now raises `ValueError` for a missing, null, boolean, or unreadable `stop_at` in any stop entry, and `leak-check` and `watch` print `STOP NOT PROVEN` and exit 2 with no traceback, so a bad later stop can never hide an earlier leak.
 - UTF-8 BOM before an mbox file: reported as STOP NOT PROVEN (exit 2) with a clear reason explaining that Python's mbox reader skips the first message when a UTF-8 BOM is present.
+- Moved or cleared log: from 0.2.5, after an owner lift, moving, emptying or deleting `<agent_id>.log.jsonl`, or copying `<agent_id>.kill.json` to another machine without the log, stops the agent until the owner calls `lift()` again. In 0.2.4, the agent kept running if the log was moved or deleted after a lift.
+- Archive the log: pause the agent and every process that uses the log, and go on only if the agent is allowed to run. Copy the log to an archive folder, check that the copy is identical, and check it with `stop-authority verify-log`. Move the original log to a second new file in the archive folder and check that it matches the copy. Then the owner calls `lift()` and checks that it returns `True` and the agent is allowed to run. The new log starts with that lift. Keep the archive, which holds the earlier stops.
+- Speed: each `guard()` check reads the whole log, so checks slow down as the log grows. Measured on one Linux machine, a check took about 0.3 seconds at 10,000 entries and 2.8 seconds at 100,000, against 0.03 and 0.36 seconds in 0.2.4. To start a new, shorter log, follow the archive steps above.
 - Tests: added `tests/test_fixes_025.py`, `tests/test_vv_fixes_025.py`, `tests/test_kill_lift_race_025.py`, `tests/test_kill_fail_closed_025.py`, `tests/test_lift_stop_interleavings_025.py`, and `tests/test_rc4_fixes_025.py`.
 
 Beta, not certified. It detects and records. It does not guarantee that an agent stops.
@@ -95,5 +98,14 @@ Changes to know about before you upgrade:
 
 - You can now run the command line with `python -m stop_authority`, the same as the `stop-authority` script. Handy when the script is not on your PATH.
 - New test for `python -m stop_authority --help`.
+
+Beta, not certified. It detects and records. It does not guarantee that an agent stops.
+
+## 0.1.0 (7 December 2026)
+
+First PyPI release of stop-authority.
+
+- Install: `pip install stop-authority`
+- Package: https://pypi.org/project/stop-authority/0.1.0/
 
 Beta, not certified. It detects and records. It does not guarantee that an agent stops.
