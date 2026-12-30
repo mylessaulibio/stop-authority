@@ -100,9 +100,12 @@ def test_marker_name_matcher_accepts_only_exact_legacy_and_valid_ids(tmp_path):
         "bot.stop.hold.123-456-0123456789abcdef0123456789abcdef0", # 33 hex chars
         "bot.stop.hold.abc-456-0123456789abcdef0123456789abcdef",  # non-digit ns
         "bot2.stop.hold",
-        "Bot.stop.hold",
     ]:
         assert not g._is_hold_marker_name(bad), f"should reject {bad}"
+    if g._case_insensitive:
+        assert g._is_hold_marker_name("Bot.stop.hold")
+    else:
+        assert not g._is_hold_marker_name("Bot.stop.hold")
 
 
 def test_stale_temp_cleanup_never_deletes_other_agent_or_non_regular_files(tmp_path):
@@ -136,7 +139,6 @@ def test_stale_temp_cleanup_never_deletes_other_agent_or_non_regular_files(tmp_p
     assert dir_tmp.is_dir()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX case-sensitive filesystem check")
 def test_case_distinct_agent_ids_isolated_on_case_sensitive_fs(tmp_path):
     # Skip if tmp_path is on a case-insensitive filesystem (e.g. macOS default).
     probe = tmp_path / "CaseProbe"
@@ -232,11 +234,14 @@ def test_partial_unlink_failure_no_false_lift_and_recovers(tmp_path):
     (tmp_path / f"bot.stop.hold.{VALID_ID_2}").write_text("{}")
 
     orig_unlink = Path.unlink
+    failed_target = [None]
     calls = [0]
 
     def flaky_unlink(self, *a, **kw):
         calls[0] += 1
-        if calls[0] == 2:
+        if failed_target[0] is None and calls[0] == 2:
+            failed_target[0] = self
+        if self == failed_target[0]:
             raise PermissionError("injected unlink fail")
         return orig_unlink(self, *a, **kw)
 
@@ -256,7 +261,7 @@ def test_partial_unlink_failure_no_false_lift_and_recovers(tmp_path):
     assert not g.is_killed()
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="POSIX non-root chmod test")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="Windows chmod cannot make a folder read-only; folder access is controlled by Windows ACLs")
 def test_readonly_state_dir_failed_lift_writes_no_false_lift(tmp_path):
     g = _g(tmp_path)
     g.kill("ops", "s1")
@@ -456,7 +461,23 @@ def test_fault_injection_every_kill_file_op(tmp_path, fault):
             return orig_open(p, *a, **kw)
         ctx = mock.patch("os.open", side_effect=bad_open)
     elif fault == "write_hold_write_enospc":
-        ctx = mock.patch("os.write", side_effect=OSError(errno.ENOSPC, "full"))
+        marker_fds = set()
+
+        def track_open(p, *a, **kw):
+            fd = orig_open(p, *a, **kw)
+            if ".stop.hold." in str(p):
+                marker_fds.add(fd)
+            else:
+                marker_fds.discard(fd)
+            return fd
+
+        def bad_marker_write(fd, data):
+            if fd in marker_fds:
+                raise OSError(errno.ENOSPC, "full")
+            return orig_write(fd, data)
+
+        ctx = mock.patch.object(os, "write", side_effect=bad_marker_write)
+        marker_open = mock.patch.object(os, "open", side_effect=track_open)
     elif fault == "switch_lock_busy":
         ctx = mock.patch.object(g, "_try_switch_lock", return_value=None)
     elif fault == "wkf_mkstemp_enospc":
@@ -489,6 +510,13 @@ def test_fault_injection_every_kill_file_op(tmp_path, fault):
                 raise PermissionError("prune denied")
             return orig_unlink(self, *a, **kw)
         ctx = mock.patch.object(Path, "unlink", bad_unlink)
+
+    if fault == "write_hold_write_enospc":
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(marker_open)
+        stack.enter_context(ctx)
+        ctx = stack
 
     with ctx:
         if expect_raise:

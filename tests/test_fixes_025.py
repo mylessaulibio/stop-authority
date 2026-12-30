@@ -53,7 +53,7 @@ def test_mbox_path_that_is_a_directory_is_not_proven(tmp_path):
     assert not rep.held and rep.errors
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="Windows chmod cannot remove read permission from a file; POSIX root ignores these permission bits")
 def test_unreadable_mbox_is_not_proven(tmp_path):
     box = tmp_path / "s.mbox"
     build_mbox(str(box), after=0)

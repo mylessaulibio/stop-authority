@@ -70,7 +70,7 @@ def test_owner_lift_with_damaged_log_raises_and_changes_nothing(tmp_path, damage
     assert StopAuthority("bot", "Owner", allow=["read"], state_dir=tmp_path).is_killed()
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="Windows chmod cannot remove read permission from a file; POSIX root ignores these permission bits")
 def test_owner_lift_with_unreadable_log_raises(tmp_path):
     sa = stopped_guard(tmp_path)
     before = sa.kill_file.read_bytes()
@@ -319,14 +319,93 @@ def _watch_proc(tmp_path, *extra):
     env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONUNBUFFERED"] = "1"
     log = _stop_log(tmp_path)
-    return subprocess.Popen([sys.executable, "-m", "stop_authority", "watch", "--agent", "a", "--log", str(log),
-                             *extra, "--interval", "0.2"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    args = [*extra, "--interval", "0.2"]
+    if os.name == "nt":
+        # Windows cannot send SIGINT to one child process with Popen.send_signal.
+        # Have the child raise SIGINT itself when the test closes its stdin.
+        launcher = (
+            "import runpy, signal, sys, threading\n"
+            "def wait_for_interrupt():\n"
+            "    sys.stdin.buffer.read(1)\n"
+            "    signal.raise_signal(signal.SIGINT)\n"
+            "threading.Thread(target=wait_for_interrupt, daemon=True).start()\n"
+            "sys.argv = ['stop_authority', *sys.argv[1:]]\n"
+            "runpy.run_module('stop_authority', run_name='__main__')\n"
+        )
+        command = [sys.executable, "-c", launcher]
+    else:
+        command = [sys.executable, "-m", "stop_authority"]
+    return subprocess.Popen([*command, "watch", "--agent", "a", "--log", str(log), *args],
+                            stdin=subprocess.PIPE if os.name == "nt" else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, env=env, cwd=tmp_path)
+
+
+def _interrupt_windows(proc, marker, timeout):
+    import queue
+    import threading
+    chunks = queue.Queue()
+
+    def reader(name, stream):
+        try:
+            while True:
+                chunk = os.read(stream.fileno(), 65536)
+                if not chunk:
+                    break
+                chunks.put((name, chunk.decode(errors="replace")))
+        except (OSError, ValueError):
+            pass
+        finally:
+            chunks.put((name, None))
+
+    threads = [threading.Thread(target=reader, args=(name, stream), daemon=True)
+               for name, stream in (("out", proc.stdout), ("err", proc.stderr))]
+    for t in threads:
+        t.start()
+    got = {"out": "", "err": ""}
+    ended = 0
+
+    def drain(wait):
+        nonlocal ended
+        deadline = time.time() + wait
+        while ended < 2:
+            try:
+                name, chunk = chunks.get(timeout=max(0.0, deadline - time.time()))
+            except queue.Empty:
+                return
+            if chunk is None:
+                ended += 1
+            else:
+                got[name] += chunk
+            if time.time() >= deadline:
+                return
+
+    try:
+        end = time.time() + timeout
+        while marker not in got["out"] + got["err"] and time.time() < end and proc.poll() is None:
+            drain(0.2)
+        assert marker in got["out"] + got["err"], ("marker not seen", marker, got)
+        time.sleep(0.3)
+        proc.stdin.close()
+        proc.wait(timeout=15)
+        drain(5)
+        assert ended == 2, ("output pipes did not close", got)
+        return proc.returncode, got["out"], got["err"]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for t in threads:
+            t.join(timeout=5)
+        proc.stdout.close()
+        proc.stderr.close()
 
 
 def _interrupt(proc, marker, timeout=15):
     """Wait until marker shows up in stdout or stderr, then send Ctrl-C.
     Reads without blocking, so a missing marker fails the test instead of hanging."""
+    if os.name == "nt":
+        return _interrupt_windows(proc, marker, timeout)
     import selectors
     sel = selectors.DefaultSelector()
     sel.register(proc.stdout, selectors.EVENT_READ, "out")
@@ -348,7 +427,6 @@ def _interrupt(proc, marker, timeout=15):
     return proc.returncode, got["out"] + out, got["err"] + err
 
 
-@pytest.mark.skipif(os.name != "posix", reason="SIGINT")
 def test_ctrl_c_clean_watch_exits_0_without_traceback(tmp_path):
     box = build_mbox(str(tmp_path / "clean.mbox"), after=0)
     proc = _watch_proc(tmp_path, "--mbox", box)
@@ -357,7 +435,6 @@ def test_ctrl_c_clean_watch_exits_0_without_traceback(tmp_path):
     assert code == 0, (code, err)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="SIGINT")
 def test_ctrl_c_after_leak_exits_2_without_traceback(tmp_path):
     box = build_mbox(str(tmp_path / "s.mbox"))
     proc = _watch_proc(tmp_path, "--mbox", box)
@@ -367,7 +444,6 @@ def test_ctrl_c_after_leak_exits_2_without_traceback(tmp_path):
     assert code == 2, (code, err)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="SIGINT")
 def test_ctrl_c_after_read_error_exits_2_without_traceback(tmp_path):
     proc = _watch_proc(tmp_path, "--mbox", str(tmp_path / "missing.mbox"))
     code, out, err = _interrupt(proc, "WARNING source not fully read")

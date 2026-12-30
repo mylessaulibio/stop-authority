@@ -3,7 +3,6 @@ UTF-8 BOM mbox reason, stale temp cleanup, and 0.2.4 upgrade behavior."""
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import signal
@@ -31,9 +30,17 @@ def _fresh_allowed(state_dir: Path, agent: str = "a") -> bool:
 
 def _hold_lock_proc(lock_path: Path, seconds: float) -> subprocess.Popen:
     code = (
-        "import fcntl, os, sys, time\n"
-        "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n"
-        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "import os, sys, time\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o644)\n"
+        "if os.name == 'nt':\n"
+        "    import msvcrt\n"
+        "    if os.fstat(fd).st_size == 0:\n"
+        "        os.write(fd, bytes([0]))\n"
+        "    os.lseek(fd, 0, os.SEEK_SET)\n"
+        "    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)\n"
+        "else:\n"
+        "    import fcntl\n"
+        "    fcntl.flock(fd, fcntl.LOCK_EX)\n"
         "print('HELD', flush=True)\n"
         "time.sleep(float(sys.argv[2]))\n"
     )
@@ -47,7 +54,6 @@ def _hold_lock_proc(lock_path: Path, seconds: float) -> subprocess.Popen:
     return p
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX flock and permissions")
 def test_kill_stops_within_100ms_while_process_holds_kill_lock(tmp_path):
     sa = StopAuthority("a", "owner", allow=["x"], state_dir=tmp_path)
     assert sa.guard("x").allowed
@@ -83,7 +89,7 @@ def test_kill_stops_within_100ms_while_process_holds_kill_lock(tmp_path):
         assert not _fresh_allowed(tmp_path)
     finally:
         holder.kill()
-        holder.wait()
+        holder.communicate()
 
     # Legitimate owner can lift after the holder releases.
     sa.lift("owner", "cleared")
@@ -174,13 +180,13 @@ def test_kill_during_lift_before_unlink_is_not_lost(tmp_path, monkeypatch):
     assert _fresh_allowed(tmp_path)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="SIGALRM is POSIX-only")
 def test_signal_handler_kill_during_lift_same_thread_is_not_lost(tmp_path, monkeypatch):
     sa = StopAuthority("a", "owner", allow=["x"], state_dir=tmp_path)
     sa.kill("first", "stop")
 
     handler_ran = []
     orig_write = sa._write_kill_file
+    sig = signal.SIGINT if os.name == "nt" else signal.SIGALRM
 
     def on_alarm(signum, frame):
         sa.kill("sig", "signal stop")
@@ -188,17 +194,20 @@ def test_signal_handler_kill_during_lift_same_thread_is_not_lost(tmp_path, monke
 
     def write_with_signal(state):
         if state.get("killed") is False and not handler_ran:
-            os.kill(os.getpid(), signal.SIGALRM)
+            if os.name == "nt":
+                signal.raise_signal(sig)
+            else:
+                os.kill(os.getpid(), sig)
         return orig_write(state)
 
-    old_handler = signal.signal(signal.SIGALRM, on_alarm)
+    old_handler = signal.signal(sig, on_alarm)
     try:
         monkeypatch.setattr(sa, "_write_kill_file", write_with_signal)
         t0 = time.monotonic()
         sa.lift("owner")
         elapsed = time.monotonic() - t0
     finally:
-        signal.signal(signal.SIGALRM, old_handler)
+        signal.signal(sig, old_handler)
 
     assert handler_ran == [True]
     # Must not deadlock or wait 0.5 s on its own thread's lock.
@@ -211,8 +220,16 @@ def test_signal_handler_kill_during_lift_same_thread_is_not_lost(tmp_path, monke
     assert _fresh_allowed(tmp_path)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file types and permissions")
-@pytest.mark.parametrize("kind", ["directory", "symlink_loop", "fifo", "mode_000", "mode_222"])
+@pytest.mark.parametrize("kind", [
+    "directory",
+    "symlink_loop",
+    pytest.param("fifo", marks=pytest.mark.skipif(
+        not hasattr(os, "mkfifo"), reason="Windows has no POSIX named pipes (os.mkfifo)")),
+    pytest.param("mode_000", marks=pytest.mark.skipif(
+        os.name != "posix", reason="Windows chmod cannot remove read permission from a file; it only sets the read-only attribute")),
+    pytest.param("mode_222", marks=pytest.mark.skipif(
+        os.name != "posix", reason="Windows chmod cannot leave a file writable but unreadable")),
+])
 def test_kill_succeeds_with_unusable_lock_paths(tmp_path, kind):
     lp = tmp_path / "a.kill.lock"
     if kind == "directory":
@@ -238,7 +255,7 @@ def test_kill_succeeds_with_unusable_lock_paths(tmp_path, kind):
             lp.chmod(0o644)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+@pytest.mark.skipif(os.name == "nt", reason="Windows chmod cannot make a folder read-only; folder access is controlled by Windows ACLs")
 def test_kill_in_readonly_dir_after_lift_still_stops(tmp_path):
     sa = StopAuthority("a", "owner", allow=["x"], state_dir=tmp_path)
     sa.kill("first")
@@ -253,7 +270,7 @@ def test_kill_in_readonly_dir_after_lift_still_stops(tmp_path):
         tmp_path.chmod(0o755)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+@pytest.mark.skipif(os.name == "nt", reason="Windows chmod cannot make a folder read-only; folder access is controlled by Windows ACLs")
 def test_kill_in_readonly_dir_without_kill_file_raises_clearly(tmp_path):
     sa = StopAuthority("a", "owner", allow=["x"], state_dir=tmp_path)
     tmp_path.chmod(0o555)

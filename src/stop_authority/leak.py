@@ -322,7 +322,7 @@ class EventLogAdapter(Adapter):
         self.default_channel = default_channel
 
     def _rows(self) -> Iterable[dict]:
-        text = self.path.read_text()
+        text = self.path.read_text(encoding="utf-8")
         if self.path.suffix.lower() == ".csv":
             return list(csv.DictReader(text.splitlines()))
         text = text.strip()

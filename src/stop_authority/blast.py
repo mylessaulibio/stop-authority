@@ -239,7 +239,7 @@ def _roll_up(agent, owner, backup, tools, findings) -> AgentRisk:
 
 
 def load_and_scan(path: str | Path, owner: str | None = None) -> AgentRisk:
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     if isinstance(data, dict) and "mcpServers" in data:
         return scan_mcp(data)
     if isinstance(data, list):

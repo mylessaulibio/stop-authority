@@ -18,8 +18,12 @@ def _killer(d, barrier, q):
     import time
     sa = StopAuthority("bot", "Owner", allow=["read"], state_dir=d)
     barrier.wait()
-    sa.kill("anyone", "race")
-    q.put(("kill", time.time()))
+    try:
+        sa.kill("anyone", "race")
+        q.put(("kill", time.time()))
+    except BaseException as exc:
+        q.put((f"kill raised {type(exc).__name__}: {exc}", time.time()))
+        raise
 
 
 def _lifter(d, barrier, q):
@@ -34,6 +38,7 @@ def _lifter(d, barrier, q):
 
 
 def _race(tmp_path, initial_stopped, trials):
+    ctx = mp.get_context("spawn") if os.name == "nt" else mp.get_context()
     out = dict(unreadable=0, disagree=0, log_broken=0, kill_last_allowed=0, lift_raised=0, leftover_tmp=0)
     for t in range(trials):
         d = tmp_path / f"t{t}"
@@ -41,15 +46,28 @@ def _race(tmp_path, initial_stopped, trials):
         sa = StopAuthority("bot", "Owner", allow=["read"], state_dir=d)
         if initial_stopped:
             sa.kill("anyone", "initial")
-        barrier = mp.Barrier(2)
-        q = mp.Queue()
-        ps = [mp.Process(target=_killer, args=(str(d), barrier, q)),
-              mp.Process(target=_lifter, args=(str(d), barrier, q))]
+        barrier = ctx.Barrier(2)
+        q = ctx.Queue()
+        ps = [ctx.Process(target=_killer, args=(str(d), barrier, q)),
+              ctx.Process(target=_lifter, args=(str(d), barrier, q))]
         for p in ps:
             p.start()
         for p in ps:
-            p.join()
-        ev = sorted([q.get(), q.get()], key=lambda x: x[1])
+            p.join(30)
+            if p.is_alive():
+                p.kill()
+                p.join(5)
+                raise AssertionError(f"trial {t}: child {p.name} timed out")
+            if p.exitcode != 0:
+                msgs = []
+                while not q.empty():
+                    msgs.append(q.get_nowait())
+                raise AssertionError(f"trial {t}: child {p.name} exited with code {p.exitcode}; queue={msgs!r}")
+        ev = sorted([q.get(timeout=5), q.get(timeout=5)], key=lambda x: x[1])
+        q.close()
+        q.join_thread()
+        for p in ps:
+            p.close()
         if ev[-1][0].startswith("lift raised") or ev[0][0].startswith("lift raised"):
             out["lift_raised"] += 1
         s2 = StopAuthority("bot", "Owner", allow=["read"], state_dir=d)
@@ -72,7 +90,6 @@ def _race(tmp_path, initial_stopped, trials):
     return out
 
 
-@pytest.mark.skipif(os.name != "posix", reason="uses fork timing; the lock itself is tested elsewhere")
 @pytest.mark.parametrize("initial_stopped", [True, False], ids=["starts-stopped", "starts-allowed"])
 def test_kill_and_lift_at_the_same_time_keep_kill_file_and_log_consistent(tmp_path, initial_stopped):
     out = _race(tmp_path, initial_stopped, TRIALS)

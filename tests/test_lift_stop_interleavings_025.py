@@ -45,11 +45,15 @@ def _complete_stop(d: Path, sa: StopAuthority, mode: str, tag: str) -> None:
             except Exception as exc:
                 err.append(exc)
 
-        old = signal.signal(signal.SIGUSR1, handler)
+        sig = signal.SIGINT if os.name == "nt" else signal.SIGUSR1
+        old = signal.signal(sig, handler)
         try:
-            os.kill(os.getpid(), signal.SIGUSR1)
+            if os.name == "nt":
+                signal.raise_signal(sig)
+            else:
+                os.kill(os.getpid(), sig)
         finally:
-            signal.signal(signal.SIGUSR1, old)
+            signal.signal(sig, old)
         assert not err, f"signal kill raised: {err}"
     elif mode == "thread":
         done = threading.Event()
@@ -121,7 +125,6 @@ BOUNDARIES = [
 ]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="uses SIGUSR1 and POSIX timing")
 @pytest.mark.parametrize("mode", ["signal", "thread", "process"])
 @pytest.mark.parametrize("boundary", BOUNDARIES)
 def test_stop_at_every_lift_boundary_survives(tmp_path, monkeypatch, mode, boundary):
@@ -358,7 +361,7 @@ def test_two_concurrent_lifts_and_several_concurrent_kills(tmp_path):
     assert not markers_after
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="POSIX non-root directory permissions")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="Windows chmod cannot make a folder traversable but not listable")
 def test_unlistable_state_dir_fails_closed(tmp_path):
     sa = _fresh(tmp_path)
     sa.kill("init", "stop")

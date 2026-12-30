@@ -61,13 +61,30 @@ class EvidenceLog:
     def _last_hash(self) -> str:
         if not self.path.exists():
             return GENESIS
-        last = GENESIS
-        with self.path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    last = json.loads(line)["hash"]
-        return last
+        try:
+            with self.path.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                pos = fh.tell()
+                if pos == 0:
+                    return GENESIS
+                buf = b""
+                while pos > 0:
+                    step = min(4096, pos)
+                    pos -= step
+                    fh.seek(pos)
+                    buf = fh.read(step) + buf
+                    lines = [ln.strip() for ln in buf.splitlines() if ln.strip()]
+                    if len(lines) >= 2 or (pos == 0 and lines):
+                        return json.loads(lines[-1].decode("utf-8"))["hash"]
+                return GENESIS
+        except OSError:
+            last = GENESIS
+            with self.path.open(encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        last = json.loads(line)["hash"]
+            return last
 
     def append(self, event: dict) -> dict:
         """Add one entry. Reading the last hash and writing the new line happen
@@ -84,7 +101,7 @@ class EvidenceLog:
             entry["ts"] = entry.get("ts") or time.time()
             entry["prev"] = self._last_hash()
             entry["hash"] = hashlib.sha256(_canonical(entry)).hexdigest()
-            with self.path.open("a") as fh:
+            with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, sort_keys=True) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -93,7 +110,7 @@ class EvidenceLog:
     def entries(self) -> list[dict]:
         if not self.path.exists():
             return []
-        with self.path.open() as fh:
+        with self.path.open(encoding="utf-8") as fh:
             return [json.loads(l) for l in fh if l.strip()]
 
 
@@ -106,7 +123,7 @@ def checkpoint(path: str | os.PathLike) -> tuple[int, str]:
     p = Path(path)
     if not p.exists():
         return 0, GENESIS
-    with p.open() as fh:
+    with p.open(encoding="utf-8") as fh:
         for line in fh:
             if line.strip():
                 count += 1
@@ -134,7 +151,7 @@ def verify(path: str | os.PathLike, expect_entries: int | None = None,
     p = Path(path)
     if not p.exists():
         return False, None, f"no log at {p}"
-    with p.open() as fh:
+    with p.open(encoding="utf-8") as fh:
         for n, line in enumerate(fh, start=1):
             if not line.strip():
                 continue
@@ -149,7 +166,7 @@ def verify(path: str | os.PathLike, expect_entries: int | None = None,
                 return False, n, f"line {n}: content changed after it was written"
             prev = claimed
     if expect_entries is not None or expect_head is not None:
-        entries = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+        entries = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
         count = len(entries)
         if expect_entries is not None and count < expect_entries:
             n = expect_entries - count

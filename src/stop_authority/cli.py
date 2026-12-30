@@ -121,7 +121,9 @@ def main(argv=None) -> int:
         rep = leak.leak_check(stop, _adapters(a), log=log, grace_seconds=a.grace, skew_seconds=a.skew)
         text = leak.to_markdown(rep, a.tz) if a.format == "md" else leak.to_json(rep)
         if a.out:
-            open(a.out, "w").write(text); print(f"wrote {a.out}: {rep.count} action(s) after the stop")
+            with open(a.out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            print(f"wrote {a.out}: {rep.count} action(s) after the stop")
         else:
             print(text)
         for note in getattr(rep.stop, "notes", []):
@@ -165,7 +167,9 @@ def main(argv=None) -> int:
         r = blast.load_and_scan(a.config, a.owner)
         text = blast.to_markdown(r) if a.format == "md" else blast.to_json(r)
         if a.out:
-            open(a.out, "w").write(text); print(f"wrote {a.out}: score {r.score}/100")
+            with open(a.out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            print(f"wrote {a.out}: score {r.score}/100")
         else:
             print(text)
         return 0
