@@ -8,6 +8,10 @@
 
 **You pressed STOP. Did your AI agent stop?** stop-authority shows what it did afterward, refuses its next action, and finds out how much it can reach.
 
+If this helped you, a star helps others find it.
+
+Using it? Tell us in one line by [opening an issue](https://github.com/mylessaulibio/stop-authority/issues/new).
+
 ```bash
 pip install stop-authority
 ```

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6 (31 December 2026)
+
+- README: add star and feedback lines
+
 ## 0.2.5 (29 December 2026)
 
 Fixes from a security review of 0.2.4.
