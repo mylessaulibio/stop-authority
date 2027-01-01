@@ -18,23 +18,13 @@ pip install stop-authority
 
 Tested on Windows, macOS and Linux. [See the test runs](https://github.com/mylessaulibio/stop-authority/actions/workflows/platform-tests.yml).
 
-## Try it in 30 seconds
+## Try it in 60 seconds
 
-Needs Python 3.10 or newer.
+Needs Python 3.10 or newer. Copy and paste these two lines. They install the package, allow one action, pull the stop, and show the next action refused.
 
 ```bash
 pip install stop-authority
-```
-
-Save this as `quickstart.py` and run `python quickstart.py`:
-
-```python
-from stop_authority import StopAuthority
-
-sa = StopAuthority("support-bot", stop_owner="Jordan Lee", allow=["read_ticket"])
-print("before stop:", sa.guard("read_ticket").allowed)
-sa.kill(by="anyone", reason="stop drill")
-print("after stop: ", sa.guard("read_ticket").allowed)
+python -c "from stop_authority import StopAuthority; sa = StopAuthority('support-bot', stop_owner='Jordan Lee', allow=['read_ticket']); print('before stop:', sa.guard('read_ticket').allowed); sa.kill(by='anyone', reason='stop drill'); d = sa.guard('read_ticket'); print('after stop: ', d.allowed); print('reason:     ', d.reason)"
 ```
 
 Output:
@@ -42,7 +32,10 @@ Output:
 ```
 before stop: True
 after stop:  False
+reason:      stopped by anyone: stop drill
 ```
+
+Run it in an empty folder. The stop is saved in that folder, so a second run there starts with the stop still on.
 
 Anyone can pull the stop. Only the named stop owner can lift it.
 

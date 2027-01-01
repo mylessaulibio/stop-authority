@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7 (1 January 2027)
+
+- README: replace the 30-second start with a copy-and-paste 60-second demo
+
 ## 0.2.6 (31 December 2026)
 
 - README: add star and feedback lines
